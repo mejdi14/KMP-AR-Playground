@@ -1,6 +1,5 @@
 import ARKit
 import AVFoundation
-import SharedLogic
 import SwiftUI
 import UIKit
 
@@ -13,7 +12,6 @@ struct ContentView: View {
         Group {
             if cameraAccess == .authorized {
                 SkylineCameraView()
-                    .ignoresSafeArea()
             } else {
                 GeometryReader { geometry in
                     ScrollView {

@@ -72,10 +72,18 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SpherePass}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
 ```
 
-The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, Kotlin placement and edit flow, and Metal pass. It compares projected world centers and analytic tangent bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
+The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, the shared placement flow including the control parameter updates, and the Metal pass. It verifies canceling the first placement, restoring a previous lock, refusing placement changes while locked, rejecting invalid adjustments and placing again after reset. It compares projected world centers and analytic tangent bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
+
+## iOS placement controls
+
+Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.
+
+On iPhone, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and returns to aiming when tracking is ready.
+
+Run the flow in portrait and landscape with VoiceOver, larger accessibility text and Reduce Motion. At large text sizes, scroll the adjustments while the Lock and Cancel buttons stay available. The placement controls use the `placement.` accessibility identifier prefix.

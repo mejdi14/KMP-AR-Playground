@@ -7,9 +7,15 @@ struct SkylineCameraView: View {
 
     var body: some View {
         ZStack {
-            CameraSurface(renderer: renderer)
+            SkylinePlacementView(
+                placement: renderer.placement,
+                controlsAvailable: scenePhase == .active && renderer.issue == nil,
+                placeAtCenter: { renderer.placeAtCenter() }
+            ) {
+                CameraSurface(renderer: renderer)
+            }
             if scenePhase != .active {
-                Color.black
+                Color.clear.background(.black)
             } else if let issue = renderer.issue {
                 ContentUnavailableView {
                     Label(issue == .interrupted ? "Camera interrupted" : "Camera unavailable",
@@ -27,10 +33,11 @@ struct SkylineCameraView: View {
                             .accessibilityIdentifier("camera.retrySession")
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
-                .preferredColorScheme(.dark)
             }
         }
+        .preferredColorScheme(.dark)
         .onChange(of: scenePhase, initial: true) { _, phase in
             renderer.setActive(phase == .active)
         }

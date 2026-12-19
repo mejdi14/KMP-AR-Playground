@@ -47,18 +47,27 @@ struct WorldLockChecks {
         precondition(changes == 2)
         precondition(controller.mode == .adjusting)
         precondition(controller.parameters!.diameterMeters == 160 && controller.parameters!.distanceMeters == 500)
+        controller.cancel()
+        precondition(controller.mode == .aiming && controller.sphere == nil)
+        precondition(controller.place(selection))
         let fixed = controller.sphere!
         controller.lock()
-        precondition(!controller.place(select(.zero)!))
-        let edits = PlacementParameters.companion.create(
-            distanceMeters: 625, diameterMeters: 205, elevationOffsetMeters: -12
-        )!
-        precondition(!controller.adjust(edits))
+        precondition(controller.mode == .locked && !controller.place(select(.zero)!))
+        let distance = PlacementAdjustment.distance.updating(controller.parameters!, to: 625)!
+        precondition(!controller.adjust(distance))
         controller.beginAdjusting()
-        precondition(controller.adjust(edits))
+        let tooClose = PlacementAdjustment.distance.updating(controller.parameters!, to: 25)!
+        precondition(!controller.adjust(tooClose) && controller.sphere == fixed)
+        precondition(controller.adjust(distance))
+        let diameter = PlacementAdjustment.diameter.updating(controller.parameters!, to: 205)!
+        precondition(controller.adjust(diameter))
+        let elevation = PlacementAdjustment.elevation.updating(controller.parameters!, to: -12)!
+        precondition(controller.adjust(elevation))
+        precondition(PlacementAdjustment.elevation.updating(elevation, to: .infinity) == nil)
         let expected = home + (fixed.center - home) * 1.25 + SIMD3(0, -12, 0)
         precondition(simd_distance(expected, controller.sphere!.center) < 0.001 && controller.sphere!.radius == 102.5)
         controller.cancel()
+        precondition(controller.mode == .locked && controller.sphere == fixed)
         controller.updateTracking(.limited)
         precondition(controller.mode == .recovering && controller.sphere == fixed)
         controller.updateTracking(.tracking)
@@ -105,6 +114,8 @@ struct WorldLockChecks {
         }
         controller.reset()
         precondition(controller.sphere == nil && controller.mode == .scanning)
+        controller.updateTracking(.tracking)
+        precondition(controller.mode == .aiming && controller.place(selection))
         print("World lock passed. \(sequence.count) poses, max center error \(peak) px, silhouette \(silhouettePeak) px.")
     }
 
