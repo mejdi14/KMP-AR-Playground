@@ -44,7 +44,8 @@ struct OpticalChecks {
                     strength: Float = 0.35, visibility: Float = 1,
                     display: SphereDisplay? = nil, spill: SpillLighting = SpillLighting(),
                     pose: CameraSnapshot? = nil, background: CVPixelBuffer? = nil,
-                    roof: RoofMask = RoofMask(), marker: Float? = nil) throws -> [UInt32] {
+                    roof: RoofMask = RoofMask(), marker: Float? = nil,
+                    scan: ScanFrame? = nil, instance: SphereInstance? = sphere) throws -> [UInt32] {
             pass.quality = quality
             let commands = queue.makeCommandBuffer()!
             let camera = pose ?? snapshot(yaw: yaw)
@@ -61,8 +62,9 @@ struct OpticalChecks {
             }
             target.colorAttachments[0].texture = output
             try pass.encode(image: background ?? image, cameraPass: cameraPass, camera: camera, commands: commands,
-                            target: target, sphere: sphere, display: display ?? opening,
-                            visibility: visibility, bloomStrength: strength, spill: spill, roof: roof, markerElevation: marker)
+                            target: target, sphere: instance, display: display ?? opening,
+                            visibility: visibility, bloomStrength: strength, spill: spill, roof: roof, markerElevation: marker,
+                            scan: scan?.shaderData)
             commands.commit()
             commands.waitUntilCompleted()
             precondition(commands.status == .completed, "Frame \(name ?? quality.rawValue), roof \(roof.points.count), guide \(roof.editing), \(width) px. \(String(describing: commands.error))")
@@ -79,6 +81,40 @@ struct OpticalChecks {
         if ProcessInfo.processInfo.environment["SKYLINE_PROFILE"] == "1" {
             try profile(device: device, queue: queue, image: image, cameraPass: cameraPass, pass: pass, target: target)
         }
+
+        let scan = SkylineScan()
+        let city = testImage(skyline: true)
+        let pose = snapshot(yaw: 0)
+        let calibration = PlacementCamera.companion.create(
+            origin: WorldPoint.companion.create(xMeters: 0, yMeters: 0, zMeters: 0)!,
+            qx: 0, qy: 0, qz: 0, qw: 1, widthPixels: Double(width), heightPixels: Double(height),
+            p00: 2400 / Double(width), p11: 2400 / Double(height), p02: 0, p12: 0,
+            nearMeters: 0.5, farMeters: 3000)!
+        let sample = pose.scanLuma(city)!
+        func step(_ t: Double) -> ScanFrame {
+            scan.advance(camera: calibration, seconds: t, reducedMotion: false, luma: sample)
+        }
+        let plain = try render(background: city, instance: nil)
+        _ = step(0)
+        let pulse = try render("scan-wave", background: city, scan: step(2.1), instance: nil)
+        precondition(pulse != plain && pulse.prefix(width * 380) == plain.prefix(width * 380))
+        _ = step(4.6)
+        let choices = step(5.7)
+        precondition(choices.phase == .choosing)
+        let circles = choices.shaderData
+        let markers = try render("scan-sites", background: city, scan: choices, instance: nil)
+        for j in [8, 12, 16] {
+            let x = Int(circles[j]), top = Int(circles[j+1] - circles[j+2])
+            precondition((top-2...top+2).contains { markers[$0 * width + x] & 255 > 155 })
+        }
+        let selected = scan.choose(frame: choices, x: Double(circles[12]), y: Double(circles[13]), seconds: 6)!
+        let c = selected.center
+        let building = SphereInstance(center: [Float(c.xMeters), Float(c.yMeters), Float(c.zMeters)],
+                                      radius: Float(selected.parameters.diameterMeters / 2), origin: .zero)
+        let grow = try render("scan-grow", background: city, scan: step(7.3), instance: nil)
+        let reveal = try render("scan-reveal", background: city, scan: step(8.5), instance: building)
+        precondition(grow != markers && reveal != grow && step(9.5).phase == .finished)
+        print("Scan passed. Camera luma, pulse, three positions, selection, growth and reveal.")
 
         let camera = try render(visibility: 0)
         let raw = try render("off", quality: .off)
@@ -372,7 +408,7 @@ struct OpticalChecks {
                               view: view, projection: p, imageToDisplay: .identity)
     }
 
-    static func testImage(uniform: Bool = false, roof: Bool = false) -> CVPixelBuffer {
+    static func testImage(uniform: Bool = false, roof: Bool = false, skyline: Bool = false) -> CVPixelBuffer {
         let options: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
                                        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
         var image: CVPixelBuffer?
@@ -408,6 +444,10 @@ struct OpticalChecks {
                                 value = (x / 40 + y / 32) % 7 == 0 ? 120 : 11
                             }
                         }
+                    }
+                    if skyline {
+                        let u = x * 160 / width, v = y * 160 / height
+                        value = v < 90 ? 5 : ((v * 160 + u) % 7 < 3 ? 120 : 48)
                     }
                     bytes[y * stride + x] = plane == 0 ? (uniform ? 48 : value) : 128
                 }

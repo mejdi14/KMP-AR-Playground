@@ -86,6 +86,27 @@ class AndroidMaterialTest {
         out.resolve("roof.vert").writeText(NightShaders.ROOF_VERTEX)
         out.resolve("roof.frag").writeText(NightShaders.ROOF)
         floats("seeds", formSeeds())
+        val camera = scene.calibrate(Pose.IDENTITY, Pose.IDENTITY, ArViewport(0, 1920, 1080))!!
+        val scan = SkylineScan()
+        val image = ByteArray(160 * 160) { if (it / 160 < 90) 5 else if (it % 7 < 3) 120 else 48 }
+        fun step(seconds: Double) = scan.advance(camera, seconds, false, image)
+        step(0.0)
+        floats("scan-wave", step(2.1).uniforms)
+        step(4.6)
+        val sites = step(5.7)
+        floats("scan-sites", sites.uniforms)
+        val chosen = scan.choose(sites, sites.uniforms[12].toDouble(), sites.uniforms[13].toDouble(), 6.0)!!
+        floats("scan-grow", step(7.3).uniforms)
+        floats("scan-reveal", step(8.5).uniforms)
+        val view = AndroidSkyline()
+        scene.projection.copyInto(view.projection)
+        view.calibrate(Pose.IDENTITY, Pose.IDENTITY, ArViewport(0, 1920, 1080))
+        val picked = state.snapshot.value.copy(placement = chosen, style = NightSphereStyle.BLUE_CHARACTER,
+            facade = null, pavement = null)
+        view.prepare(picked, 0.0, 1f)
+        view.prepare(picked, .7, 1f)
+        floats("scan.clip", view.clip)
+        floats("show-picked", view.uniforms + view.face)
         val times = listOf(0.0, 0.7, 1.55, 3.4, 9.5, 11.0, 13.5, 19.0, 25.0, 26.75, 28.0, 29.5,
             31.0, 35.0, 39.0, 43.0, 50.0, 54.0, 56.5, 59.0, 59.99, 60.0, 60.7)
         out.resolve("samples").writeText(times.joinToString("\n") { "show-$it" })

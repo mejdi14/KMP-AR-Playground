@@ -246,7 +246,7 @@ def optics(compact=False):
     apply_patch("wall", "wall")
     apply_patch("road", "road")
 
-    def draw(time, edge=None, bloom=True):
+    def draw(time, edge=None, bloom=True, scan=None):
         if edge:
             samples.bind()
             gl.glClearColor(*map(c.c_float, (1, 1, 1, 1)))
@@ -264,7 +264,7 @@ def optics(compact=False):
         gl.glEnable(0x0B71)
         gl.glUseProgram(sphere)
         data = surface(sphere, time)
-        gl.glUniformMatrix4fv(loc(sphere, "clip"), 1, 0, matrix("optical.clip"))
+        gl.glUniformMatrix4fv(loc(sphere, "clip"), 1, 0, matrix("scan.clip" if scan else "optical.clip"))
         gl.glUniform2f(loc(sphere, "texel"), c.c_float(1/w), c.c_float(1/h))
         gl.glUniform1i(loc(sphere, "hasRoof"), bool(edge))
         mask.sample(0)
@@ -286,6 +286,8 @@ def optics(compact=False):
             data[24] = 0
         if compact:
             data[27] = -1
+        payload = floats(scan) if scan else np.zeros(60, dtype="<f4")
+        gl.glUniform4fv(loc(composite, "scan[0]"), 15, payload.tobytes())
         gl.glUniform4fv(loc(composite, "optics"), 1, data[24:28].tobytes())
         gl.glUniform4fv(loc(composite, "tint"), 1, data[28:32].tobytes())
         gl.glUniform1i(loc(composite, "hasRoof"), bool(edge))
@@ -297,6 +299,33 @@ def optics(compact=False):
 
     gl.glDisable(0x0B44)
     gl.glDisable(0x0B71)
+    y, x = np.ogrid[:H, :W]
+    u, v = x * 160 // W, y * 160 // H
+    city = np.where(v < 90, 5, np.where((v * 160 + u) % 7 < 3, 120, 48))
+    def upload(rgb):
+        camera.sample(0)
+        rgba = np.pad(rgb[::-1], ((0, 0), (0, 0), (0, 1)), constant_values=255)
+        gl.glTexSubImage2D(0xDE1, 0, 0, 0, W, H, 0x1908, 0x1401, rgba.tobytes())
+
+    upload(np.repeat(city[:, :, None].astype(np.uint8), 3, axis=2))
+    for name in ("scan-wave", "scan-sites", "scan-grow", "scan-reveal"):
+        pixels = draw("picked", scan=name)
+        assert np.all(pixels[:100] == 5)
+        assert np.max(pixels[:, :, 1]) > 200
+        if name == "scan-sites":
+            data = floats(name)
+            for i in (8, 12, 16):
+                cx, top = int(data[i]), int(data[i+1] - data[i+2])
+                assert pixels[top-2:top+3, cx, 2].max() > 155
+        if name == "scan-grow":
+            assert np.max(pixels[:, :, 1].astype(int) - pixels[:, :, 0]) > 60
+        ref = APP.parent / "build/skyline-replay" / ("optical." + name + ".bgra")
+        if ref.exists():
+            metal = np.fromfile(ref, dtype=np.uint8).reshape(H, W, 4)[:, :, 2::-1]
+            error = abs(metal.astype(int) - pixels).mean()
+            print(name, "mean absolute RGB error", round(error, 3))
+            assert error < 1.0
+    upload(original)
     opening = draw(0.7)
     without = draw(0.7, bloom=False)
     assert np.array_equal(without[540, 1160], original[540, 1160])
