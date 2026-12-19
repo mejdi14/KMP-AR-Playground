@@ -31,16 +31,7 @@ void main() {
     surface = point;
     gl_Position = clip * vec4(point.xyz, 1.);
 }"""
-    const val SPHERE_FRAGMENT = """#version 300 es
-precision highp float;
-in vec4 surface;
-uniform float visibility;
-out vec4 color;
-void main() {
-    vec3 n = normalize(surface.xyz);
-    float diffuse = 0.4 + 0.6 * max(dot(n, normalize(vec3(-0.4, 0.6, 1.))), 0.);
-    color = vec4(surface.w > 0.5 ? vec3(0.07) : vec3(0.65, 0.72, 0.8) * diffuse, visibility);
-}"""
+    const val SPHERE_FRAGMENT = NightShaders.SPHERE
 }
 
 internal fun program(vertex: String, fragment: String): Int {
@@ -98,11 +89,43 @@ internal class SkylineGl {
     private val quad = arrayObject(corners, 2)
     private val sphere = program(SkylineShaders.SPHERE_VERTEX, SkylineShaders.SPHERE_FRAGMENT)
     private val transform = glGetUniformLocation(sphere, "clip")
-    private val opacity = glGetUniformLocation(sphere, "visibility")
+    private val face = glGetUniformLocation(sphere, "face")
+    private val texel = glGetUniformLocation(sphere, "texel")
+    private val sphereRoof = glGetUniformLocation(sphere, "hasRoof")
+    private val vectors = listOf("viewer", "material", "eyes", "palette", "layers", "motion")
+        .map { glGetUniformLocation(sphere, it) }.toIntArray()
+    private val roof = program(NightShaders.ROOF_VERTEX, NightShaders.ROOF)
+    private val guide = glGetUniformLocation(roof, "guide")
+    private val selected = glGetUniformLocation(roof, "selected")
+    private val points = glGetUniformLocation(roof, "corners[0]")
+    private val projection = glGetUniformLocation(roof, "clip")
+    private val reduce = program(NightShaders.QUAD, NightShaders.REDUCE)
+    private val first = glGetUniformLocation(reduce, "first")
+    private val composite = program(NightShaders.QUAD, NightShaders.COMPOSITE)
+    private val optics = glGetUniformLocation(composite, "optics")
+    private val tint = glGetUniformLocation(composite, "tint")
+    private val compositeRoof = glGetUniformLocation(composite, "hasRoof")
+    private val wall = glGetUniformLocation(composite, "wall")
+    private val wallResponse = glGetUniformLocation(composite, "wallResponse")
+    private val road = glGetUniformLocation(composite, "road")
+    private val roadResponse = glGetUniformLocation(composite, "roadResponse")
+    private val hdr = glGetString(GL_EXTENSIONS).let {
+        it.contains("GL_EXT_color_buffer_half_float") || it.contains("GL_EXT_color_buffer_float")
+    }
+    private var buffers: OpticalTargets? = null
     private val mesh: Int
     private val count: Int
 
     init {
+        for (shader in listOf(sphere, reduce, composite)) {
+            glUseProgram(shader)
+            glUniform1i(glGetUniformLocation(shader, "lowRange"), if (hdr) 0 else 1)
+        }
+        listOf("camera", "building", "tight", "wide", "roof").forEachIndexed { index, name ->
+            glUniform1i(glGetUniformLocation(composite, name), index)
+        }
+        glUseProgram(sphere)
+        glUniform4fv(glGetUniformLocation(sphere, "seeds[0]"), 96, formSeeds(), 0)
         val data = SphereMesh()
         mesh = arrayObject(data.points, 4, data.indices)
         count = data.indices.size
@@ -130,26 +153,168 @@ internal class SkylineGl {
         glBindVertexArray(0)
     }
 
-    fun building(skyline: AndroidSkyline, visibility: Float) {
-        if (visibility <= 0f) return
+    fun building(scene: AndroidSkyline, viewport: ArViewport, snapshot: AndroidExperienceSnapshot) {
+        val width = viewport.width
+        val height = viewport.height
+        val previous = buffers
+        val targets = if (previous != null && previous.width == width && previous.height == height) {
+            previous
+        } else {
+            previous?.release()
+            OpticalTargets(width, height, hdr).also { buffers = it }
+        }
+        // Render the external image once. ES 3 devices need not support external samplers in ESSL 3.
+        targets.camera.bind()
+        background()
+        val n = snapshot.roofline.count
+        if (n > 0) {
+            glUseProgram(roof)
+            glUniformMatrix4fv(projection, 1, false, scene.viewProjection, 0)
+            glUniform4fv(points, n, scene.corners, 0)
+        }
+        val hasRoof = if (n > 1) 1 else 0
+        val mask = if (n > 1) targets.mask else targets.camera
+        if (n > 1) {
+            targets.maskSamples.bind()
+            glClearColor(1f, 1f, 1f, 1f)
+            glClear(GL_COLOR_BUFFER_BIT)
+            glUniform1i(guide, 0)
+            glDrawArrays(GL_TRIANGLES, 0, (n - 1) * 3)
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mask.fbo)
+            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST)
+        }
+        val shell = targets.shell
+        shell.bind()
+        glClearColor(0f, 0f, 0f, 0f)
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+        glClearColor(0f, 0f, 0f, 1f)
         glEnable(GL_CULL_FACE)
         glEnable(GL_DEPTH_TEST)
         glUseProgram(sphere)
-        glUniformMatrix4fv(transform, 1, false, skyline.clip, 0)
-        glUniform1f(opacity, visibility)
+        glUniformMatrix4fv(transform, 1, false, scene.clip, 0)
+        glUniformMatrix3fv(face, 1, false, scene.face, 0)
+        for (i in vectors.indices) glUniform4fv(vectors[i], 1, scene.uniforms, i * 4)
+        glUniform2f(texel, 1f / shell.width, 1f / shell.height)
+        glUniform1i(sphereRoof, hasRoof)
+        mask.sample(0)
         glBindVertexArray(mesh)
-        if (visibility < 1f) {
-            // Avoid double exposure where the lip and shell overlap.
-            glColorMask(false, false, false, false)
-            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, 0)
-            glColorMask(true, true, true, true)
-            glDepthFunc(GL_EQUAL)
-            glEnable(GL_BLEND)
-            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-        }
         glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, 0)
         glBindVertexArray(0)
-        glDepthFunc(GL_LESS)
-        glDisable(GL_BLEND)
+        glDisable(GL_CULL_FACE)
+        glDisable(GL_DEPTH_TEST)
+
+        val bloom = scene.uniforms[24] > 0f
+        if (bloom) {
+            glUseProgram(reduce)
+            for (i in targets.levels.indices) {
+                targets.levels[i].bind()
+                (if (i == 0) shell else targets.levels[i - 1]).sample(0)
+                glUniform1i(first, if (i == 0) 1 else 0)
+                glDrawArrays(GL_TRIANGLES, 0, 3)
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, width, height)
+        glUseProgram(composite)
+        targets.camera.sample(0)
+        shell.sample(1)
+        (if (bloom) targets.levels[1] else shell).sample(2)
+        (if (bloom) targets.levels.last() else shell).sample(3)
+        mask.sample(4)
+        scene.uniforms[27] = if (targets.compact) -1f else 1f
+        glUniform4fv(optics, 1, scene.uniforms, 24)
+        glUniform4fv(tint, 1, scene.uniforms, 28)
+        glUniform1i(compositeRoof, hasRoof)
+        glUniformMatrix3fv(wall, 1, false, scene.wall.inverse, 0)
+        glUniform4fv(wallResponse, 1, scene.wall.response, 0)
+        glUniformMatrix3fv(road, 1, false, scene.road.inverse, 0)
+        glUniform4fv(roadResponse, 1, scene.road.response, 0)
+        glDrawArrays(GL_TRIANGLES, 0, 3)
+        if (n > 0 && snapshot.roofGuide) {
+            glUseProgram(roof)
+            glUniform1i(guide, 1)
+            glUniform1i(selected, snapshot.selected)
+            glDrawArrays(GL_LINE_STRIP, 0, n)
+            glDrawArrays(GL_POINTS, 0, n)
+        }
+    }
+}
+
+/** Resize by replacing the complete set. Never delete stale names after EGL context loss. */
+private class OpticalTargets(val width: Int, val height: Int, hdr: Boolean) {
+    val compact = !hdr || width.toLong() * height > 1920 * 1080
+    private val format = if (hdr) GL_RGBA16F else GL_RGBA8
+    private fun size(n: Int) = if (compact) maxOf(1, n * 2 / 3) else n
+    val camera = Target(width, height, GL_RGBA8)
+    val shell = Target(size(width), size(height), format, depth = true)
+    val levels = Array(if (compact) 3 else 4) {
+        val scale = 4 shl it
+        Target(maxOf(1, shell.width / scale), maxOf(1, shell.height / scale), format)
+    }
+    private val resolved = lazy { Target(width, height, GL_R8) }
+    private val samples = lazy { Target(width, height, GL_R8, multisample = true) }
+    val mask by resolved
+    val maskSamples by samples
+
+    fun release() {
+        camera.release()
+        shell.release()
+        levels.forEach { it.release() }
+        if (samples.isInitialized()) maskSamples.release()
+        if (resolved.isInitialized()) mask.release()
+    }
+}
+
+private class Target(
+    val width: Int,
+    val height: Int,
+    format: Int,
+    depth: Boolean = false,
+    multisample: Boolean = false,
+) {
+    private val ids = IntArray(3)
+    val fbo get() = ids[0]
+
+    init {
+        glGenFramebuffers(1, ids, 0)
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo)
+        if (multisample || depth) {
+            glGenRenderbuffers(1, ids, 1)
+            glBindRenderbuffer(GL_RENDERBUFFER, ids[1])
+            if (multisample) {
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, format, width, height)
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ids[1])
+            } else {
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height)
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ids[1])
+            }
+        }
+        if (!multisample) {
+            glGenTextures(1, ids, 2)
+            sample(0)
+            glTexStorage2D(GL_TEXTURE_2D, 1, format, width, height)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ids[2], 0)
+        }
+        check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) { "Incomplete optical target" }
+    }
+
+    fun bind() {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo)
+        glViewport(0, 0, width, height)
+    }
+
+    fun sample(unit: Int) {
+        glActiveTexture(GL_TEXTURE0 + unit)
+        glBindTexture(GL_TEXTURE_2D, ids[2])
+    }
+
+    fun release() {
+        glDeleteFramebuffers(1, ids, 0)
+        glDeleteRenderbuffers(1, ids, 1)
+        glDeleteTextures(1, ids, 2)
     }
 }

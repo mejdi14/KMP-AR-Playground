@@ -1,7 +1,7 @@
 package com.mejdi14.kmp_ar_playground
 
 import com.google.ar.core.Pose
-import kotlin.math.hypot
+import kotlin.math.*
 
 internal const val NEAR_METERS = 0.5f
 internal const val FAR_METERS = 3000f
@@ -90,6 +90,80 @@ internal class AndroidSkyline {
         model[14] = center.zMeters.toFloat()
         model[15] = 1f
         multiply(viewProjection, model, clip)
+    }
+
+    val animation = CharacterAnimation(seed = 14)
+    val face = FloatArray(9)
+    // Six contiguous vec4s, followed by optical response and spill tint for the composite.
+    val uniforms = FloatArray(32)
+    val wall = ProjectedPatch()
+    val road = ProjectedPatch()
+    val corners = FloatArray(Roofline.MAX_POINTS * 4)
+    private var line = Roofline.EMPTY
+    private var playbackRevision = -1L
+
+    fun prepare(snapshot: AndroidExperienceSnapshot, seconds: Double, visibility: Float) {
+        position(requireNotNull(snapshot.placement))
+        val a = animation
+        a.style = snapshot.style
+        a.reducedMotion = snapshot.settings.reducedMotion || snapshot.systemReducedMotion
+        if (playbackRevision != snapshot.playbackRevision) {
+            playbackRevision = snapshot.playbackRevision
+            a.restart()
+        }
+        if (snapshot.paused) a.pause() else a.resume()
+        a.update(seconds)
+        // Transpose of yaw(+Y) * pitch(-X) * roll(+Z), matching SphereDisplay.
+        val cy = cos(a.yaw)
+        val sy = sin(a.yaw)
+        val cp = cos(a.pitch)
+        val sp = sin(a.pitch)
+        val cr = cos(a.roll)
+        val sr = sin(a.roll)
+        face[0] = cy * cr - sy * sp * sr
+        face[1] = -cy * sr - sy * sp * cr
+        face[2] = sy * cp
+        face[3] = cp * sr
+        face[4] = cp * cr
+        face[5] = sp
+        face[6] = -sy * cr - cy * sp * sr
+        face[7] = sy * sr - cy * sp * cr
+        face[8] = cy * cp
+        val x = localCamera.tx() - model[12]
+        val y = localCamera.ty() - model[13]
+        val z = localCamera.tz() - model[14]
+        val distance = sqrt(x * x + y * y + z * z)
+        val radius = model[5]
+        val power = snapshot.settings.spillStrength.toFloat() * a.emission
+        val lighting = (snapshot.facade != null || snapshot.pavement != null) &&
+            (power > 0f || snapshot.spillGuide != null)
+        fun vector(i: Int, r: Float, g: Float, b: Float, w: Float) {
+            uniforms[i] = r
+            uniforms[i + 1] = g
+            uniforms[i + 2] = b
+            uniforms[i + 3] = w
+        }
+        vector(0, (x * model[0] + z * model[2]) / (radius * radius), y / radius,
+            (x * model[8] + z * model[10]) / (radius * radius), visibility)
+        vector(4, a.emission * exp(-0.00012f * distance), SphereMesh.CUT, SphereMesh.BASE_HEIGHT, 0f)
+        vector(8, a.leftOpen, a.rightOpen, a.arch, a.eyeOpacity)
+        vector(12, a.red, a.green, a.blue, 0f)
+        vector(16, a.visor, a.streaks, a.forms, a.monochrome)
+        vector(20, a.spinRadians, a.driftSeconds, if (a.reducedMotion) 1f else 0f, 0f)
+        vector(24, snapshot.settings.bloomStrength.toFloat(), visibility, 1f - exp(-0.00015f * distance), 1f)
+        vector(28, a.red * power, a.green * power, a.blue * power, if (lighting) 1f else 0f)
+        wall.project(snapshot.facade, this, snapshot.spillGuide == SpillSurface.FACADE)
+        road.project(snapshot.pavement, this, snapshot.spillGuide == SpillSurface.PAVEMENT)
+        if (line !== snapshot.roofline) {
+            line = snapshot.roofline
+            repeat(line.count) {
+                val point = line.vertex(it)!!.position
+                corners[it * 4] = point.xMeters.toFloat()
+                corners[it * 4 + 1] = point.yMeters.toFloat()
+                corners[it * 4 + 2] = point.zMeters.toFloat()
+                corners[it * 4 + 3] = 1f
+            }
+        }
     }
 
     private fun multiply(a: FloatArray, b: FloatArray, result: FloatArray) {

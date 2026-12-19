@@ -1,4 +1,4 @@
-"""Run after :androidApp:testDebugUnitTest. Uses the SDK's macOS SwiftShader libraries only."""
+"""Run after :androidApp:testDebugUnitTest. Uses NumPy and the SDK’s macOS SwiftShader libraries."""
 import ctypes as c
 import json
 import math
@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import struct
 import zlib
+
+import numpy as np
 
 APP = Path(__file__).resolve().parents[1]
 OUT = APP / "build/skyline-replay"
@@ -102,7 +104,7 @@ def expected_bounds(name):
     return left, top, right, bottom
 
 
-def png(path, rgba):
+def png(path, rgba, W=W, H=H):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
@@ -119,7 +121,8 @@ def replay():
     gl.glEnable(0x0B44)  # cull back faces
     gl.glEnable(0x0B71)  # depth test
     gl.glViewport(0, 0, W, H)
-    gl.glUniform1f(gl.glGetUniformLocation(sphere, b"visibility"), c.c_float(1))
+    gl.glUniform1i(gl.glGetUniformLocation(sphere, b"raw"), 1)
+    surface(sphere, "0.7")
     clip = gl.glGetUniformLocation(sphere, b"clip")
     pixels = c.create_string_buffer(W * H * 4)
     peak = 0
@@ -151,12 +154,202 @@ def replay():
     print(f"{len(REPLAY['frames'])} poses passed. Peak center {center:.5f} px, silhouette {peak:.5f} px.")
 
 
+def floats(name):
+    return np.fromfile(OUT / name, dtype="<f4")
+
+
+def loc(shader, name):
+    return gl.glGetUniformLocation(shader, name.encode())
+
+
+def surface(shader, time):
+    data = floats(f"show-{time}")
+    for i, key in enumerate(("viewer", "material", "eyes", "palette", "layers", "motion")):
+        gl.glUniform4fv(loc(shader, key), 1, data[4*i:4*i+4].tobytes())
+    gl.glUniform4fv(loc(shader, "seeds[0]"), 96, floats("seeds").tobytes())
+    gl.glUniformMatrix3fv(loc(shader, "face"), 1, 0, data[32:].tobytes())
+    return data
+
+
+class Target:
+    def __init__(self, width=W, height=H, fmt=0x8058, depth=False, samples=False):
+        self.size = width, height
+        self.fbo, self.tex = c.c_uint(), c.c_uint()
+        gl.glGenFramebuffers(1, c.byref(self.fbo))
+        self.bind()
+        if depth or samples:
+            rb = c.c_uint()
+            gl.glGenRenderbuffers(1, c.byref(rb))
+            gl.glBindRenderbuffer(0x8D41, rb)
+            if samples:
+                gl.glRenderbufferStorageMultisample(0x8D41, 4, fmt, width, height)
+            else:
+                gl.glRenderbufferStorage(0x8D41, 0x81A6, width, height)
+            gl.glFramebufferRenderbuffer(0x8D40, 0x8CE0 if samples else 0x8D00, 0x8D41, rb)
+        if not samples:
+            gl.glGenTextures(1, c.byref(self.tex))
+            self.sample(0)
+            gl.glTexStorage2D(0xDE1, 1, fmt, width, height)
+            for key in (0x2800, 0x2801, 0x2802, 0x2803):
+                gl.glTexParameteri(0xDE1, key, 0x2601 if key < 0x2802 else 0x812F)
+            gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0xDE1, self.tex, 0)
+        assert gl.glCheckFramebufferStatus(0x8D40) == 0x8CD5
+
+    def bind(self):
+        gl.glBindFramebuffer(0x8D40, self.fbo)
+        gl.glViewport(0, 0, *self.size)
+
+    def sample(self, unit):
+        gl.glActiveTexture(0x84C0 + unit)
+        gl.glBindTexture(0xDE1, self.tex)
+
+
+def synthetic_camera():
+    # OpticalChecks.swift's gray BT.601 test scene. Values are already display encoded.
+    y, x = np.ogrid[:H, :W]
+    image = np.where((abs(y-550) < 4) & ((abs(x-1160) < 5) | (abs(x-960) < 5)), 248, 8 + y//64)
+    wall = np.where((x%48 < 4) | (y%20 == 1), 66, np.where(y%20 < 8, 39, 25))
+    wall[(abs(y-615) < 3) & (x%100 < 26)] = 246
+    wall[628:633] = 0
+    image[510:691, 430:791] = wall[510:691, 430:791]
+    road = 35 + (x*53 + y*31)%12
+    road[(abs(y-800) < 3) & (x%60 < 10)] = 248
+    road[838:843] = 0
+    image[720:921, 680:1261] = road[720:921, 680:1261]
+    image[365:701, 260:386] = np.where((x%18 < 5) & (y%19 < 6), 92, 21)[365:701, 260:386]
+    return np.repeat(image[:, :, None].astype(np.uint8), 3, axis=2)
+
+
+def optics(compact=False):
+    sphere, roof, reduce, composite = map(program, ("sphere", "roof", "reduce", "composite"))
+    count = mesh()
+    camera = Target()
+    original = synthetic_camera()
+    gl.glTexSubImage2D(0xDE1, 0, 0, 0, W, H, 0x1908, 0x1401, np.pad(
+        original[::-1], ((0, 0), (0, 0), (0, 1)), constant_values=255).tobytes())
+    mask, samples = Target(fmt=0x8229), Target(fmt=0x8229, samples=True)
+    fmt = 0x8058 if compact else 0x881A
+    w, h = (W*2//3, H*2//3) if compact else (W, H)
+    shell = Target(w, h, fmt, depth=True)
+    levels = [Target(w//scale, h//scale, fmt) for scale in ((4, 8, 16) if compact else (4, 8, 16, 32))]
+    for shader in (sphere, reduce, composite):
+        gl.glUseProgram(shader)
+        gl.glUniform1i(loc(shader, "lowRange"), compact)
+    for i, key in enumerate(("camera", "building", "tight", "wide", "roof")):
+        gl.glUniform1i(loc(composite, key), i)
+    for key in ("wall", "road"):
+        patch = floats(key)
+        gl.glUniformMatrix3fv(loc(composite, key), 1, 0, patch[:9].tobytes())
+        gl.glUniform4fv(loc(composite, key+"Response"), 1, patch[9:].tobytes())
+
+    def draw(time, edge=None, bloom=True):
+        if edge:
+            samples.bind()
+            gl.glClearColor(*map(c.c_float, (1, 1, 1, 1)))
+            gl.glClear(0x4000)
+            gl.glUseProgram(roof)
+            gl.glUniform4fv(loc(roof, "corners[0]"), 2, floats(f"roof-{edge}").tobytes())
+            gl.glUniformMatrix4fv(loc(roof, "clip"), 1, 0, matrix("roof.clip"))
+            gl.glDrawArrays(4, 0, 3)
+            gl.glBindFramebuffer(0x8CA9, mask.fbo)
+            gl.glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, 0x4000, 0x2600)
+        shell.bind()
+        gl.glClearColor(*map(c.c_float, (0, 0, 0, 0)))
+        gl.glClear(0x4100)
+        gl.glEnable(0x0B44)
+        gl.glEnable(0x0B71)
+        gl.glUseProgram(sphere)
+        data = surface(sphere, time)
+        gl.glUniformMatrix4fv(loc(sphere, "clip"), 1, 0, matrix("optical.clip"))
+        gl.glUniform2f(loc(sphere, "texel"), c.c_float(1/w), c.c_float(1/h))
+        gl.glUniform1i(loc(sphere, "hasRoof"), bool(edge))
+        mask.sample(0)
+        gl.glDrawElements(4, count, 0x1403, None)
+        gl.glDisable(0x0B44)
+        gl.glDisable(0x0B71)
+        gl.glUseProgram(reduce)
+        for i, target in enumerate(levels if bloom else ()):
+            target.bind()
+            (levels[i-1] if i else shell).sample(0)
+            gl.glUniform1i(loc(reduce, "first"), i == 0)
+            gl.glDrawArrays(4, 0, 3)
+        gl.glBindFramebuffer(0x8D40, 0)
+        gl.glViewport(0, 0, W, H)
+        gl.glUseProgram(composite)
+        for unit, target in enumerate((camera, shell, levels[1], levels[-1], mask)):
+            target.sample(unit)
+        if not bloom:
+            data[24] = 0
+        if compact:
+            data[27] = -1
+        gl.glUniform4fv(loc(composite, "optics"), 1, data[24:28].tobytes())
+        gl.glUniform4fv(loc(composite, "tint"), 1, data[28:32].tobytes())
+        gl.glUniform1i(loc(composite, "hasRoof"), bool(edge))
+        gl.glDrawArrays(4, 0, 3)
+        pixels = c.create_string_buffer(W*H*4)
+        gl.glReadPixels(0, 0, W, H, 0x1908, 0x1401, pixels)
+        assert gl.glGetError() == 0
+        return np.frombuffer(pixels.raw, np.uint8).reshape(H, W, 4)[::-1, :, :3]
+
+    gl.glDisable(0x0B44)
+    gl.glDisable(0x0B71)
+    opening = draw(0.7)
+    without = draw(0.7, bloom=False)
+    assert np.array_equal(without[540, 1160], original[540, 1160])
+    assert opening[540, 1160, 2] > without[540, 1160, 2]
+    assert np.array_equal(opening[600, 620], without[600, 620])
+    assert opening[370, 960, 2] > 190 and opening[600, 620, 2] > 54
+    assert np.array_equal(opening[:240], original[:240])
+    boundary = draw(0.7, 600.5)
+    assert np.array_equal(draw(0.7, 330.0), original)
+    assert np.array_equal(boundary[601:], original[601:])
+    assert 60 < boundary[600, 960, 2] < 225
+    tier = "Compact RGBA8" if compact else "High RGBA16F"
+    print(f"{tier} passed independent bloom, fractional roof and hidden energy checks.")
+    if compact:
+        return
+    diffs, tiles = [], []
+    for filename in (OUT / "samples").read_text().splitlines():
+        path = OUT / filename
+        time = float(path.name[5:])
+        frame = draw(time)
+        if time == 0.0:
+            dark = frame
+            assert np.max(dark[550, 960]) < 45
+            assert np.array_equal(dark[600, 620], original[600, 620])
+        if time in (59.99, 60.0):
+            assert np.array_equal(frame, dark)
+        if time == 60.7:
+            assert np.array_equal(frame, opening)
+        if time in (35.0, 43.0):
+            for x, y in ((620, 600), (960, 820)):
+                assert (int(frame[y, x, 2]) > int(frame[y, x, 0])) == (time == 35.0)
+            for x, y in ((620, 615), (620, 630), (960, 800), (960, 840), (330, 590)):
+                assert np.array_equal(frame[y, x], original[y, x])
+        ref = APP.parent / "build/skyline-replay" / ("optical." + path.name + ".bgra")
+        if ref.exists():
+            metal = np.fromfile(ref, dtype=np.uint8).reshape(H, W, 4)[:, :, 2::-1]
+            error = abs(metal[320:700, 750:1170].astype(int) - frame[320:700, 750:1170])
+            diffs.append(error.mean())
+            print(path.name, round(error.mean(), 3), np.percentile(error, 99))
+        tiles.append(frame[290:722, 480:1440].copy())
+    if diffs:
+        print(f"Compared {len(diffs)} Metal frames. Worst mean absolute RGB error {max(diffs):.3f}.")
+        assert max(diffs) < 1.0
+    tiles.append(boundary[290:722, 480:1440])
+    review = np.vstack([np.hstack(tiles[i:i+4]) for i in range(0, len(tiles), 4)])
+    png(OUT / "review.png", np.pad(review[::-1], ((0, 0), (0, 0), (0, 1)), constant_values=255).tobytes(),
+        review.shape[1], review.shape[0])
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without -O so validation is enabled")
     display = context()
     try:
         replay()
+        optics()
+        optics(compact=True)
     finally:
         egl.eglMakeCurrent(display, None, None, None)
         egl.eglTerminate(display)

@@ -8,7 +8,7 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotTrackingException
 
-/** One renderer per ARCore session. Only the local reference survives an EGL context loss. */
+/** One renderer per ARCore session. The local reference and playback survive an EGL context loss. */
 internal class AndroidArCameraRenderer(private val state: AndroidNightSphereState) : AndroidArRenderer {
     private val skyline = AndroidSkyline()
     private val clock = FrameClock()
@@ -19,6 +19,7 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
     private var world = -1L
 
     override fun onSurfaceCreated() {
+        skyline.animation.pause()
         graphics = null
         generation = -1L
         state.submit(world, null)
@@ -29,6 +30,7 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
         val session = running.session
         val gl = graphics ?: SkylineGl().also { graphics = it }
         if (generation != running.resumeGeneration) {
+            skyline.animation.pause()
             session.setCameraTextureName(gl.texture)
             generation = running.resumeGeneration
             geometry = null
@@ -52,33 +54,34 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
         val now = System.nanoTime()
         glViewport(0, 0, viewport.width, viewport.height)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-        if (!clock.accept(frame.timestamp, now)) return lose(TrackingStatus.UNAVAILABLE)
+        if (!clock.accept(frame.timestamp, now)) return lose(null, TrackingStatus.UNAVAILABLE)
         // Transforming four corners also covers the first valid frame after a zero-timestamp update.
         frame.transformCoordinates2d(
             Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, gl.corners,
             Coordinates2d.TEXTURE_NORMALIZED, gl.uv,
         )
-        gl.background()
         val camera = frame.camera
-        if (camera.trackingState != TrackingState.TRACKING) return lose(TrackingStatus.LIMITED)
+        if (camera.trackingState != TrackingState.TRACKING) return lose(gl, TrackingStatus.LIMITED)
         val pose = camera.displayOrientedPose
-        if (!pose.validPose()) return lose(TrackingStatus.LIMITED)
-        val anchor = reference ?: localReference(session, pose) ?: return lose(TrackingStatus.LIMITED)
+        if (!pose.validPose()) return lose(gl, TrackingStatus.LIMITED)
+        val anchor = reference ?: localReference(session, pose) ?: return lose(gl, TrackingStatus.LIMITED)
         if (anchor.trackingState != TrackingState.TRACKING) {
             if (anchor.trackingState == TrackingState.STOPPED && state.snapshot.value.placement == null) {
                 anchor.detach()
                 reference = null
             }
-            return lose(TrackingStatus.RELOCALIZING)
+            return lose(gl, TrackingStatus.RELOCALIZING)
         }
 
         camera.getProjectionMatrix(skyline.projection, 0, NEAR_METERS, FAR_METERS)
-        val calibration = skyline.calibrate(pose, anchor.pose, viewport) ?: return lose(TrackingStatus.LIMITED)
+        val calibration = skyline.calibrate(pose, anchor.pose, viewport) ?: return lose(gl, TrackingStatus.LIMITED)
         val snapshot = state.trackedFrame(world, viewport, now) ?: return
         val visibility = clock.visibility(true)
-        snapshot.placement?.let {
-            skyline.position(it)
-            gl.building(skyline, visibility)
+        if (snapshot.placement == null) {
+            gl.background()
+        } else {
+            skyline.prepare(snapshot, frame.timestamp / 1e9, visibility)
+            gl.building(skyline, viewport, snapshot)
         }
         state.submit(world, SubmittedCamera(calibration, viewport, clock.receivedNs))
     }
@@ -90,7 +93,9 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
         null
     }
 
-    private fun lose(status: TrackingStatus) {
+    private fun lose(gl: SkylineGl?, status: TrackingStatus) {
+        gl?.background()
+        skyline.animation.pause()
         clock.visibility(false)
         state.update { updateTracking(status) }
     }

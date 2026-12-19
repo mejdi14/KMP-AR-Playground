@@ -9,6 +9,16 @@ internal data class AndroidExperienceSnapshot(
     val placement: SpherePlacement?,
     val style: NightSphereStyle,
     val settings: NightSphereSettings,
+    val roofline: Roofline,
+    val facade: SpillRegion?,
+    val pavement: SpillRegion?,
+    val canUndoRoofline: Boolean,
+    val paused: Boolean,
+    val playbackRevision: Long,
+    val systemReducedMotion: Boolean,
+    val roofGuide: Boolean,
+    val selected: Int,
+    val spillGuide: SpillSurface?,
 )
 
 internal class SubmittedCamera(
@@ -30,6 +40,12 @@ internal class AndroidNightSphereState {
         private set
     private var submitted: SubmittedCamera? = null
     private var aimPoint: AndroidAimPoint? = null
+    private var paused = false
+    private var playbackRevision = 0L
+    private var systemReducedMotion = false
+    private var roofGuide = false
+    private var selected = -1
+    private var spillGuide: SpillSurface? = null
     private val mutableSnapshot = MutableStateFlow(experience.snapshot())
     val snapshot = mutableSnapshot.asStateFlow()
 
@@ -39,6 +55,29 @@ internal class AndroidNightSphereState {
         if (experience.mode != InteractionMode.AIMING) aimPoint = null
         publish()
         result
+    }
+
+    fun setPaused(value: Boolean) = synchronized(lock) {
+        paused = value
+        publish()
+    }
+
+    fun restart() = synchronized(lock) {
+        paused = false
+        playbackRevision++
+        publish()
+    }
+
+    fun reduceMotion(value: Boolean) = synchronized(lock) {
+        systemReducedMotion = value
+        publish()
+    }
+
+    fun guides(roof: Boolean = false, selected: Int = -1, spill: SpillSurface? = null) = synchronized(lock) {
+        roofGuide = roof
+        this.selected = selected
+        spillGuide = spill
+        publish()
     }
 
     fun submit(world: Long, frame: SubmittedCamera?) = synchronized(lock) {
@@ -78,14 +117,28 @@ internal class AndroidNightSphereState {
 
     private fun publish() {
         val previous = mutableSnapshot.value
+        if (previous.style != experience.style || previous.placement != null && experience.placement == null) {
+            playbackRevision++
+            paused = false
+        }
         if (previous.mode != experience.mode || previous.tracking != experience.tracking ||
             previous.placement !== experience.placement || previous.style != experience.style ||
-            previous.settings != experience.settings
+            previous.settings != experience.settings || previous.roofline !== experience.roofline ||
+            previous.canUndoRoofline != experience.canUndoRoofline ||
+            previous.facade !== experience.recipient(SpillSurface.FACADE) ||
+            previous.pavement !== experience.recipient(SpillSurface.PAVEMENT) ||
+            previous.paused != paused || previous.playbackRevision != playbackRevision ||
+            previous.systemReducedMotion != systemReducedMotion || previous.roofGuide != roofGuide ||
+            previous.selected != selected || previous.spillGuide != spillGuide
         ) {
             mutableSnapshot.value = experience.snapshot()
         }
     }
 
     private fun NightSphereExperience.snapshot() =
-        AndroidExperienceSnapshot(mode, tracking, placement, style, settings)
+        AndroidExperienceSnapshot(
+            mode, tracking, placement, style, settings, roofline, recipient(SpillSurface.FACADE),
+            recipient(SpillSurface.PAVEMENT), canUndoRoofline, paused, playbackRevision,
+            systemReducedMotion, roofGuide, selected, spillGuide,
+        )
 }
