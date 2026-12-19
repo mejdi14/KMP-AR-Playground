@@ -34,9 +34,20 @@ extension CameraSnapshot {
             simd_almost_equal_elements(rotation.transpose * rotation, matrix_identity_float3x3, 0.0001)
     }
 
+    var hasValidPose: Bool {
+        let (x, y, z, t) = projection.columns
+        return hasRigidView && timestamp.isFinite && viewport.width.isFinite && viewport.height.isFinite &&
+            viewport.width >= 1 && viewport.height >= 1 &&
+            x.x.isFinite && x.x > 0 && y.y.isFinite && y.y > 0 &&
+            z.x.isFinite && z.y.isFinite && z.z.isFinite && z.z <= -1 && t.z.isFinite && t.z < 0 &&
+            abs(z.w + 1) < 1e-5 && abs(t.w) < 1e-5 &&
+            abs(x.y) + abs(x.z) + abs(x.w) + abs(y.x) + abs(y.z) + abs(y.w) +
+            abs(t.x) + abs(t.y) < 1e-5
+    }
+
     /// Constructed only for a selection. The GPU uses the same unmodified matrices.
     var placementCamera: PlacementCamera? {
-        guard hasRigidView else { return nil }
+        guard hasValidPose else { return nil }
         let pose = view.inverse
         let t = pose.columns.3
         guard let origin = WorldPoint.companion.create(

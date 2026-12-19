@@ -11,6 +11,7 @@ struct SkylinePlacementView<Camera: View>: View {
 
     var controlsAvailable = true
     var trackingGuidance: String?
+    var recalibrate: (() -> Void)?
     let placeAtCenter: () -> Void
     @ViewBuilder let camera: () -> Camera
 
@@ -54,15 +55,18 @@ struct SkylinePlacementView<Camera: View>: View {
         .onChange(of: controlsAvailable) { _, available in
             if !available { confirmingReset = false }
         }
-        .confirmationDialog("Reset placement?", isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button("Reset Placement", role: .destructive) {
+        .onChange(of: recalibrate != nil) { _, _ in confirmingReset = false }
+        .confirmationDialog(recalibrate == nil ? "Reset placement?" : "Recalibrate tracking?",
+                            isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button(recalibrate == nil ? "Reset Placement" : "Recalibrate", role: .destructive) {
                 cleanView = false
-                placement.reset()
+                if let recalibrate { recalibrate() } else { placement.reset() }
             }
             .accessibilityIdentifier("placement.confirmReset")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes your current placement so you can choose a new landmark.")
+            Text(recalibrate == nil ? "This removes your current placement so you can choose a new landmark."
+                 : "This restarts tracking and removes any current placement. Choose your landmark again.")
         }
     }
 
@@ -132,13 +136,23 @@ struct SkylinePlacementView<Camera: View>: View {
             case .recovering:
                 heading("Tracking paused", icon: "viewfinder")
                 guidance(trackingGuidance ?? "Hold steady and return to your last view.")
-                if placement.parameters != nil { resetButton }
+                if recalibrate != nil {
+                    recalibrationButton
+                } else if placement.parameters != nil {
+                    resetButton
+                }
             default:
                 heading("Finding the skyline", icon: "viewfinder")
                 guidance(trackingGuidance ?? "Move your iPhone slowly to start tracking.")
+                if recalibrate != nil { recalibrationButton }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var recalibrationButton: some View {
+        secondary("Recalibrate", id: "recalibrate") { confirmingReset = true }
+            .accessibilityHint("Opens a confirmation to restart tracking and remove the current placement.")
     }
 
     private var resetButton: some View {

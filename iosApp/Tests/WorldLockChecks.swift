@@ -1,3 +1,4 @@
+import ARKit
 import Combine
 import Metal
 import SharedLogic
@@ -41,6 +42,7 @@ struct WorldLockChecks {
         let observation = controller.objectWillChange.sink { changes += 1 }
         defer { observation.cancel() }
         let selection = select()!
+        checkTracking(start, selection)
         precondition(!controller.place(selection))
         controller.updateTracking(.tracking)
         precondition(controller.mode == .aiming && controller.place(selection))
@@ -78,6 +80,10 @@ struct WorldLockChecks {
         let source = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
         let library = try device.makeLibrary(source: source, options: nil)
         let pass = try SpherePass(device: device, library: library)
+        let hidden = render(pass, queue, start, fixed, visibility: 0)
+        precondition(hidden.allSatisfy { $0 == 0 })
+        let fading = render(pass, queue, start, fixed, visibility: 0.5)
+        precondition((127...128).contains(fading[468 * 1920 + 1176] >> 24))
         var peak: Float = 0
         var silhouettePeak = 0.0
         let sequence = [
@@ -119,6 +125,93 @@ struct WorldLockChecks {
         print("World lock passed. \(sequence.count) poses, max center error \(peak) px, silhouette \(silhouettePeak) px.")
     }
 
+    @MainActor private static func checkTracking(_ start: CameraSnapshot, _ selection: SpherePlacement) {
+        typealias Reason = TrackingHealth.Reason
+        let states: [(ARCamera.TrackingState, Reason)] = [
+            (.normal, .normal), (.notAvailable, .unavailable),
+            (.limited(.initializing), .initializing), (.limited(.excessiveMotion), .excessiveMotion),
+            (.limited(.insufficientFeatures), .insufficientFeatures), (.limited(.relocalizing), .relocalizing)
+        ]
+        for (state, reason) in states {
+            precondition(Reason(state) == reason && (reason == .normal) == (reason.guidance == nil))
+        }
+        let model = SkylinePlacement()
+        var health = TrackingHealth(now: 0)
+        func poll(_ now: Double) -> TrackingHealth.Notice {
+            let notice = health.poll(now: now)
+            model.updateTracking(notice.reason.status)
+            return notice
+        }
+        @discardableResult
+        func sample(_ reason: Reason, _ time: Double, view: simd_float4x4? = nil,
+                    projection: simd_float4x4? = nil) -> TrackingHealth.Notice {
+            let camera = CameraSnapshot(timestamp: time, viewport: size, view: view ?? start.view,
+                                        projection: projection ?? start.projection, imageToDisplay: .identity)
+            health.receive(reason, camera: camera, now: time)
+            if reason == .normal && health.reason == .invalidPose { precondition(camera.placementCamera == nil) }
+            return poll(time)
+        }
+
+        precondition(poll(0).coverCamera)
+        sample(.normal, 1)
+        precondition(model.place(selection))
+        model.lock()
+        let fixed = model.sphere!
+        sample(.normal, 1.3)
+        precondition(health.visibility == 1)
+        for t in [Double.nan, .infinity, 1.1, 1.3, 1.6] {
+            precondition(!health.accepts(t, now: 1.31))
+        }
+        precondition(!health.accepts(1.31, now: 1.6))
+        precondition(poll(1.51).coverCamera && health.reason == .stalled)
+        precondition(health.visibility == 0 && model.mode == .recovering && model.sphere == fixed)
+        precondition(poll(9.6).offerRecalibration)
+        precondition(!sample(.normal, 10).coverCamera && health.visibility == 0)
+        sample(.normal, 10.11)
+        precondition(abs(health.visibility - 0.5) < 0.001)
+        sample(.normal, 10.23)
+        precondition(health.visibility == 1 && model.mode == .locked && model.sphere == fixed)
+
+        for scale: Float in [1.01, -1, .nan, .infinity] {
+            var view = start.view
+            view.columns.0 *= scale
+            precondition(sample(.normal, health.lastFrame! + 0.05, view: view).reason == .invalidPose)
+        }
+        for (z, w): (Float, Float) in [(0, 0), (0, -0.5), (-1, 0), (-1, .nan), (.infinity, -1), (-1, 1)] {
+            var projection = start.projection
+            projection.columns.2.z = z
+            projection.columns.3.z = w
+            precondition(sample(.normal, health.lastFrame! + 0.05, projection: projection).reason == .invalidPose)
+        }
+        precondition(health.visibility == 0 && model.sphere == fixed)
+        sample(.normal, 11)
+        precondition(!sample(.excessiveMotion, 12).offerRecalibration)
+        precondition(!sample(.insufficientFeatures, 19.9).offerRecalibration)
+        let dark = sample(.insufficientFeatures, 20.1)
+        precondition(dark.offerRecalibration && !dark.coverCamera && model.sphere == fixed)
+        precondition(!sample(.normal, 21).offerRecalibration && model.mode == .locked)
+
+        health.lose(.interrupted, now: 22)
+        precondition(poll(22).coverCamera && model.tracking == .interrupted)
+        precondition(!health.accepts(22.1, now: 22.1))
+        health = TrackingHealth(now: 23)
+        precondition(!health.accepts(22.99, now: 23))
+        sample(.relocalizing, 23.1)
+        precondition(sample(.relocalizing, 31.2).offerRecalibration && model.tracking == .relocalizing)
+        sample(.normal, 32)
+        precondition(model.sphere == fixed && model.mode == .locked)
+        health.lose(.failed, now: 33)
+        precondition(poll(33).offerRecalibration && model.sphere == fixed && model.mode == .recovering)
+        precondition(!health.accepts(33.1, now: 33.1))
+        model.reset()
+        health = TrackingHealth(now: 34)
+        precondition(!health.accepts(33.99, now: 34))
+        precondition(poll(42).offerRecalibration && model.sphere == nil)
+        sample(.normal, 43)
+        precondition(model.mode == .aiming && model.sphere == nil)
+        print("Tracking passed. Loss, invalid pose, stalled frames, fade, interruption, relocalization and reset.")
+    }
+
     private static func snapshot(yaw: Float = 0, roll: Float = 0, translation: SIMD3<Float> = .zero)
     -> CameraSnapshot {
         var pose = simd_float4x4(simd_quatf(angle: 0.3 + yaw, axis: [0, 1, 0])
@@ -157,7 +250,7 @@ struct WorldLockChecks {
     }
 
     private static func render(_ pass: SpherePass, _ queue: MTLCommandQueue, _ camera: CameraSnapshot,
-                               _ sphere: SphereInstance) -> [UInt32] {
+                               _ sphere: SphereInstance, visibility: Float = 1) -> [UInt32] {
         let target = MTLRenderPassDescriptor()
         func texture(_ format: MTLPixelFormat, _ storage: MTLStorageMode) -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: 1920,
@@ -176,7 +269,7 @@ struct WorldLockChecks {
         target.depthAttachment.clearDepth = 1
         let commands = queue.makeCommandBuffer()!
         let encoder = commands.makeRenderCommandEncoder(descriptor: target)!
-        pass.encode(sphere: sphere, camera: camera, encoder: encoder)
+        pass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: visibility)
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()

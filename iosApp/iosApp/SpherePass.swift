@@ -28,6 +28,11 @@ final class SpherePass {
         descriptor.vertexFunction = library.makeFunction(name: "sphereVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "sphereFragment")
         descriptor.colorAttachments[0].pixelFormat = CameraPass.colorFormat
+        let color = descriptor.colorAttachments[0]!
+        color.isBlendingEnabled = true
+        color.sourceRGBBlendFactor = .sourceAlpha
+        color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         descriptor.depthAttachmentPixelFormat = CameraPass.depthFormat
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
         let depthDescriptor = MTLDepthStencilDescriptor()
@@ -61,7 +66,11 @@ final class SpherePass {
         indexCount = triangles.count
     }
 
-    func encode(sphere: SphereInstance, camera: CameraSnapshot, encoder: MTLRenderCommandEncoder) {
+    func encode(sphere: SphereInstance, camera: CameraSnapshot, encoder: MTLRenderCommandEncoder,
+                visibility: Float = 1) {
+        guard visibility > 0 else { return }
+        var opacity = min(visibility, 1)
+        encoder.setFragmentBytes(&opacity, length: MemoryLayout<Float>.stride, index: 0)
         var clip = sphere.clipTransform(camera: camera)
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depth)

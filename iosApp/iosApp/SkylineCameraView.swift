@@ -5,14 +5,31 @@ struct SkylineCameraView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var renderer = SkylineRenderer()
 
+    private var recalibrate: (() -> Void)? {
+        guard renderer.notice.offerRecalibration else { return nil }
+        return { renderer.recalibrate() }
+    }
+
     var body: some View {
         ZStack {
             SkylinePlacementView(
                 placement: renderer.placement,
                 controlsAvailable: scenePhase == .active && renderer.issue == nil,
+                trackingGuidance: renderer.notice.reason.guidance,
+                recalibrate: recalibrate,
                 placeAtCenter: { renderer.placeAtCenter() }
             ) {
                 CameraSurface(renderer: renderer)
+                    .overlay { if renderer.notice.coverCamera { Color.black } }
+            }
+            if let diagnostics = renderer.diagnostics {
+                Text(diagnostics)
+                    .font(.caption.monospacedDigit())
+                    .padding(6)
+                    .background(.black.opacity(0.8), in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("camera.trackingDiagnostics")
             }
             if scenePhase != .active {
                 Color.clear.background(.black)
@@ -21,14 +38,10 @@ struct SkylineCameraView: View {
                     Label(issue == .interrupted ? "Camera interrupted" : "Camera unavailable",
                           systemImage: "camera")
                 } description: {
-                    if issue == .interrupted {
-                        Text("Waiting for camera access to resume.")
-                    } else {
-                        Text("Night Sphere couldn’t start the live view.")
-                    }
+                    Text(renderer.notice.reason.guidance ?? "")
                 } actions: {
                     if issue == .failed {
-                        Button("Try Again") { renderer.retry() }
+                        Button("Recalibrate") { renderer.recalibrate() }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("camera.retrySession")
                     }

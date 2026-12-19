@@ -9,7 +9,14 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     @Published private(set) var issue: Issue?
     let placement = SkylinePlacement()
 
-    private let session = ARSession()
+    @Published private(set) var notice = TrackingHealth.Notice(
+        reason: .initializing, coverCamera: true, offerRecalibration: false
+    )
+    @Published private(set) var diagnostics: String?
+    private let showDiagnostics = ProcessInfo.processInfo.arguments.contains("-SkylineTrackingDiagnostics")
+    private var nextDiagnostic: TimeInterval = 0
+    private var health = TrackingHealth(now: CACurrentMediaTime())
+    private var session = ARSession()
     private var activity = CameraActivity()
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
@@ -18,7 +25,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
-    private var lastTimestamp = -Double.infinity
 
     func attach(to view: MTKView) {
         surface = view
@@ -43,6 +49,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
               let orientation = orientation(of: view), let frame = session.currentFrame,
               case .normal = frame.camera.trackingState,
               let displayed, (0...0.2).contains(CACurrentMediaTime() - displayed.time),
+              (0...0.2).contains(CACurrentMediaTime() - displayed.selection.camera.timestamp),
               let selection = displayed.selection.placement(
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
@@ -62,16 +69,52 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         apply(activity.setRequested(active && authorized && issue != .failed))
     }
 
-    func retry() {
+    func recalibrate() {
+        guard notice.offerRecalibration else { return }
+        // A new ARSession gives an unambiguous world boundary, including for late delegates.
+        session.delegate = nil
+        session.pause()
+        invalidateDisplay()
+        placement.reset()
+        activity = CameraActivity()
+        session = ARSession()
+        session.delegateQueue = .main
+        session.delegate = self
         issue = nil
         setActive(true)
+    }
+
+    private func report(now: TimeInterval) {
+        let current = health.poll(now: now)
+        if current != notice {
+            if current.reason != .normal { invalidateDisplay() }
+            notice = current
+        }
+        placement.updateTracking(current.reason.status)
+        if showDiagnostics && now >= nextDiagnostic {
+            nextDiagnostic = now + 0.5
+            let sample = health.lastFrame.map { String(format: "%.3f s · %.0f ms old", $0, (now - $0) * 1000) }
+            diagnostics = current.reason.rawValue + " · " + (sample ?? "no frame")
+        }
+    }
+
+    private func awaitFreshFrame() {
+        invalidateDisplay()
+        let now = CACurrentMediaTime()
+        health = TrackingHealth(now: now)
+        report(now: now)
+    }
+
+    private func suspend(_ reason: TrackingHealth.Reason) {
+        let now = CACurrentMediaTime()
+        health.lose(reason, now: now)
+        report(now: now)
     }
 
     private func apply(_ action: CameraActivity.Action) {
         switch action {
         case .run:
-            invalidateDisplay()
-            placement.updateTracking(.initializing)
+            awaitFreshFrame()
             if cameraPass == nil {
                 guard let device = surface?.device, let queue = device.makeCommandQueue(),
                       let library = device.makeDefaultLibrary(),
@@ -86,11 +129,9 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             }
             let configuration = ARWorldTrackingConfiguration()
             configuration.worldAlignment = .gravity
-            lastTimestamp = session.currentFrame?.timestamp ?? -Double.infinity
             session.run(configuration)
         case .pause:
-            invalidateDisplay()
-            placement.updateTracking(.interrupted)
+            suspend(.interrupted)
             session.pause()
         case .none:
             break
@@ -99,39 +140,41 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func fail() {
-        invalidateDisplay()
-        placement.reset()
+        activity = CameraActivity()
+        session.pause()
+        surface?.isPaused = true
+        suspend(.failed)
         issue = .failed
-        apply(activity.setRequested(false))
-        placement.updateTracking(.unavailable)
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        activity = CameraActivity()
+        guard session === self.session else { return }
         fail()
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
+        guard session === self.session else { return }
         activity.interrupt()
         if activity.interrupted {
-            invalidateDisplay()
-            placement.updateTracking(.interrupted)
+            suspend(.interrupted)
             surface?.isPaused = true
             issue = .interrupted
         }
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
-        guard activity.interrupted else { return }
+        guard session === self.session, activity.interrupted else { return }
         if AVCaptureDevice.authorizationStatus(for: .video) != .authorized {
             setActive(false)
         }
-        lastTimestamp = session.currentFrame?.timestamp ?? lastTimestamp
         issue = nil
         apply(activity.resume())
+        if activity.rendering { awaitFreshFrame() }
     }
 
-    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool {
+        session === self.session && placement.sphere != nil
+    }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         invalidateDisplay()
@@ -153,11 +196,12 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     func draw(in view: MTKView) {
         guard activity.rendering, let orientation = orientation(of: view) else { return }
         frames.submit { encode(in: view, orientation: orientation) }
+        report(now: CACurrentMediaTime())
     }
 
     private func encode(in view: MTKView, orientation: UIInterfaceOrientation) -> MTLCommandBuffer? {
         guard let cameraPass, let spherePass, let queue,
-              let frame = session.currentFrame, frame.timestamp > lastTimestamp,
+              let frame = session.currentFrame, health.accepts(frame.timestamp, now: CACurrentMediaTime()),
               let descriptor = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
@@ -179,10 +223,10 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             fail()
             return nil
         }
-        if case .normal = frame.camera.trackingState, camera.hasRigidView {
-            placement.updateTracking(.tracking)
+        health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
+        if health.reason == .normal && health.lastFrame == camera.timestamp {
             if let sphere = placement.sphere {
-                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder)
+                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: health.visibility)
             } else {
                 // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
                 #if !targetEnvironment(simulator)
@@ -199,13 +243,9 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 }
                 #endif
             }
-        } else {
-            invalidateDisplay()
-            placement.updateTracking(.limited)
         }
         encoder.endEncoding()
         commands.present(drawable)
-        lastTimestamp = camera.timestamp
         return commands
     }
 }

@@ -49,3 +49,9 @@ The common tests use independent full-HD pixel fixtures and a 0.30 m right step 
 On iPhone, the drawable's presentation callback records a value-only snapshot, orientation and view bounds for aiming. Accept a tap only while tracking is normal, the geometry still matches and the presentation and camera timestamps are each within 200 ms of their respective current times. A pause, interruption, tracking loss or resize invalidates pending selections. The tap commits one shared placement. Every subsequent draw uses that same world transform with the current frame's view and projection.
 
 Observe `renderer.placement` directly for control updates. Normal tracking enters aiming. A tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
+
+### Tracking visibility
+
+Use the current accepted frame's view and projection directly. Tracking rejects frames captured before the current run or resume boundary, repeated or backward timestamps, future frames and frames older than 200 ms. The camera remains visible during limited tracking. A stall beyond 200 ms covers the stale image. A lost pose invalidates tap calibration and suppresses world content immediately while keeping the placement. Recovery increases `TrackingHealth.visibility` from zero to one over 220 ms on fresh normal poses.
+
+Pass this scalar through `SpherePass.encode(..., visibility:)` to the shell, base and related effects. The initial Metal pass uses fragment buffer 0 and straight-alpha blending. Preserve full opacity at steady tracking even when the display goes dark. Recalibration discards the placement before creating a new ARSession. Never project the old center into a new session.

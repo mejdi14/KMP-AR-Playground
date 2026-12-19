@@ -72,7 +72,7 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,TrackingHealth}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
@@ -87,3 +87,11 @@ Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic a
 On iPhone, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and returns to aiming when tracking is ready.
 
 Run the flow in portrait and landscape with VoiceOver, larger accessibility text and Reduce Motion. At large text sizes, scroll the adjustments while the Lock and Cancel buttons stay available. The placement controls use the `placement.` accessibility identifier prefix.
+
+## iOS tracking and recovery
+
+The world-lock command also exercises ARKit reason mapping, invalid camera matrices, out-of-order and stalled timestamps, darkness, interruption, relocalization, failure, reset and recovery opacity. Pass `-SkylineTrackingDiagnostics` as a launch argument to show the current reason, camera timestamp and frame age at up to two updates per second. Diagnostics are off by default.
+
+On an iPhone, lock a landmark, then move quickly, aim at a blank dark area and return. Check that the camera continues during limited tracking, the sphere disappears and the guidance changes. Pause and resume the app at the same spot. Frame the original landmark to help ARKit relocalize. Confirm the lock returns at the same landmark. After eight seconds without reliable tracking, **Recalibrate** offers a fresh session. A session failure offers it immediately. Starting that session clears the placement and requires choosing the landmark again. The ordinary **Reset** control only removes the placement.
+
+Verify live timestamp age, recovery time, projection and landmark drift on hardware. Synthetic camera samples exercise the recovery policy independently of real-world ARKit performance.
