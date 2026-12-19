@@ -72,7 +72,7 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,RoofMask,TrackingHealth,LandmarkRegistration}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SkylinePresetStore,SpherePass,SpillLighting,RoofMask,TrackingHealth,LandmarkRegistration}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
@@ -188,3 +188,25 @@ The test first measures a known injected pose error, then compares the same traj
 Separate checks cover darkness, periodic texture, partial coverage, a reflection moving independently of the world, translation, dropped and stale work, reset and the rate limit. The world-lock suite checks the corrected view at a translated, rolled camera, displayed tap round trips and manual alignment cancellation.
 
 Real apartment performance remains unverified. On iPhone 15 Pro repeat the same 60 s handheld route with correction off and on, first with interior lights off and then on. Measure the offset from a fixed feature beside the rim in each visible frame relative to the starting offset. Include a 30 cm step, ordinary shake, a rapid pan away and immediate return. Record the median, 95th percentile, final drift, first return error, time without matches and any visible jumps. Multiply pixel distances by 1920 divided by the observed frame width. Repeat after interruption and with passing traffic. Keep private captures local and outside Git.
+
+## Local skyline preset
+
+With the placement locked, open **Local Preset → Save Preset**. There is one slot. Saving over it asks for confirmation. The preset includes the original tap ray, placement dimensions, appearance, bloom and spill strengths, reduced-motion setting, roofline and both light recipients. The iOS app writes it atomically under its private Application Support directory and excludes that directory from backup. Camera imagery and landmark correction templates stay in memory.
+
+On a repeat visit, stand near the original viewpoint and choose **Local Preset → Restore Preset** after tracking is ready. Tap the original landmark or aim at it and choose **Use Center**. The app waits for a new tracked camera frame and applies the saved calibration only after the tap succeeds. A successful tap locks the scene immediately. **Cancel** or a tracking interruption ends that restore and leaves the previous placement available. **Delete Preset** removes the saved copy after confirmation. The current lock remains available until reset. **Reset** clears the current scene and leaves the saved copy available.
+
+`SkylinePresetCodec` owns the bounded version 1 JSON format. It rejects malformed and unsupported versions, including mismatched ranges in the placement or roof. Invalid files can be deleted or replaced. Native hosts store the UTF-8 data with an atomic replacement. Call `NightSphereExperience.capturePreset()` while locked and `restorePreset(preset, selection)` with a current, reliably tracked landmark selection. The shared restore also reapplies the saved appearance and settings. The manual alignment assumes a similar viewpoint and cannot recover a large translation from a single ray. Check the foreground edges and light recipients after returning.
+
+Run the shared tests above and the preset suite after building the iOS simulator app.
+
+```sh
+xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
+  -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,LandmarkRegistration,RoofMask,SkylinePlacement,SkylinePresetStore,SpherePass,SpillLighting}.swift \
+  iosApp/Tests/PresetChecks.swift -o build/ios-baseline/preset-checks
+xcrun simctl spawn booted "$PWD/build/ios-baseline/preset-checks"
+```
+
+The simulator suite uses synthetic taps and an isolated temporary directory. It covers opening without a capture, loading in a new controller, cancellation and tracking loss during alignment, a new world origin, a partial staging write, successful replacement, malformed and old files, and deletion. Repeat the on-screen flow on an iPhone by closing the app after a save, reopening it, manually realigning from the same spot and verifying the roof and lighting on the actual skyline.

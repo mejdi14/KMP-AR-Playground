@@ -9,6 +9,8 @@ class SkylineCalibration(
     val facade: SpillRegion?,
     val pavement: SpillRegion?,
 ) {
+    internal fun canRealign(): Boolean = Basis.from(placement) != null
+
     /** Align the original tap ray, independent of elevation edits, preserving distances and angular sizes. */
     fun realigned(selection: SpherePlacement): SkylineCalibration? {
         val old = Basis.from(placement) ?: return null

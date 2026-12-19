@@ -129,16 +129,37 @@ class NightSphereExperience {
         SkylineCalibration(it, roofline, recipient(SpillSurface.FACADE), recipient(SpillSurface.PAVEMENT))
     }
 
+    fun capturePreset(): SkylinePreset? {
+        if (mode != InteractionMode.LOCKED) return null
+        val scene = calibration()?.takeIf { it.canRealign() } ?: return null
+        return SkylinePreset(scene, style, settings)
+    }
+
+    /** Use a fresh, reliably tracked tap at the original landmark before publishing any saved geometry. */
+    fun restorePreset(preset: SkylinePreset, selection: SpherePlacement): Boolean {
+        if (mode != InteractionMode.AIMING && mode != InteractionMode.LOCKED) return false
+        val scene = preset.calibration.realigned(selection) ?: return false
+        activeMode = InteractionMode.LOCKED
+        applyCalibration(scene)
+        style = preset.style
+        settings = preset.settings
+        return true
+    }
+
     /** Publish only after every point is valid in the destination world. Discard old-world undo data. */
     fun realign(selection: SpherePlacement): Boolean {
         if (mode != InteractionMode.LOCKED) return false
         val scene = calibration()?.realigned(selection) ?: return false
+        applyCalibration(scene)
+        return true
+    }
+
+    private fun applyCalibration(scene: SkylineCalibration) {
         placement = scene.placement
         roofline = scene.roofline
         roofHistory.clear()
         setRecipient(SpillSurface.FACADE, scene.facade)
         setRecipient(SpillSurface.PAVEMENT, scene.pavement)
-        return true
     }
 
     fun beginAdjusting(): Boolean {

@@ -9,6 +9,9 @@ struct SkylinePlacementView<Camera: View>: View {
     @State private var editingSlider = false
     @State private var draftDepth: Double?
     @State private var rejectedAdjustment = false
+    @State private var presetConfirmation: PresetConfirmation?
+
+    private enum PresetConfirmation { case replace, delete }
 
     var controlsAvailable = true
     var trackingGuidance: String?
@@ -51,11 +54,13 @@ struct SkylinePlacementView<Camera: View>: View {
         .onChange(of: placement.mode) { _, mode in
             editingSlider = false
             rejectedAdjustment = false
+            presetConfirmation = nil
             if mode != .locked && mode != .recovering { cleanView = false }
         }
         .onChange(of: controlsAvailable) { _, available in
             if !available {
                 confirmingReset = false
+                presetConfirmation = nil
                 placement.setAligning(false)
                 if placement.spill.editing != nil { placement.editLighting(nil) }
                 if placement.roof.editing { placement.editRoof(false) }
@@ -74,6 +79,17 @@ struct SkylinePlacementView<Camera: View>: View {
         } message: {
             Text(recalibrate == nil ? "This removes your current placement so you can choose a new landmark."
                  : "This restarts tracking and removes any current placement. Choose your landmark again.")
+        }
+        .alert(presetConfirmation == .replace ? "Replace saved preset?" : "Delete saved preset?",
+               isPresented: Binding(get: { presetConfirmation != nil }, set: { if !$0 { presetConfirmation = nil } })) {
+            if presetConfirmation == .replace {
+                Button("Replace", role: .destructive, action: placement.savePreset)
+                    .accessibilityIdentifier("placement.preset.confirmReplace")
+            } else {
+                Button("Delete", role: .destructive, action: placement.deletePreset)
+                    .accessibilityIdentifier("placement.preset.confirmDelete")
+            }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -124,48 +140,62 @@ struct SkylinePlacementView<Camera: View>: View {
 
     private func panelContent(spacing: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
-            switch placement.mode {
-            case .aiming:
-                heading("Aim at the skyline", icon: "viewfinder")
-                guidance("Tap a landmark or place at the center mark.")
-                primary("Place at Center", icon: "plus", id: "center", action: placeAtCenter)
-            case .adjusting:
-                heading("Adjust placement", icon: "slider.horizontal.3")
-                ForEach(PlacementAdjustment.allCases) { field in
-                    slider(field)
-                }
-                if rejectedAdjustment && !editingSlider {
-                    guidance("Try a greater distance or a smaller diameter.")
-                }
-            case .locked:
-                if placement.aligning {
-                    heading("Align landmark", icon: "scope")
-                    guidance(placement.alignmentFailed ? "That direction can’t be aligned. Try another point near the horizon." :
-                             "Tap the original skyline landmark. Your height adjustment, roof and lighting will move with it.")
-                    primary("Use Center", icon: "scope", id: "align.center", action: placeAtCenter)
-                    secondary("Cancel", id: "align.cancel") { placement.setAligning(false) }
-                } else if placement.roof.editing {
-                    roofEditor
-                } else if let surface = placement.spill.editing {
-                    lighting(surface)
-                } else {
-                    lockedActions
-                }
-            case .recovering:
-                heading("Tracking paused", icon: "viewfinder")
-                guidance(trackingGuidance ?? "Hold steady and return to your last view.")
-                if recalibrate != nil {
-                    recalibrationButton
-                } else if placement.parameters != nil {
-                    resetButton
-                }
-            default:
-                heading("Finding the skyline", icon: "viewfinder")
-                guidance(trackingGuidance ?? "Move your iPhone slowly to start tracking.")
-                if recalibrate != nil { recalibrationButton }
+            if placement.aligning {
+                alignmentControls
+            } else {
+                modeControls
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var modeControls: some View {
+        switch placement.mode {
+        case .aiming:
+            heading("Aim at the skyline", icon: "viewfinder")
+            guidance("Tap a landmark or place at the center mark.")
+            primary("Place at Center", icon: "plus", id: "center", action: placeAtCenter)
+            presetActions
+        case .adjusting:
+            heading("Adjust placement", icon: "slider.horizontal.3")
+            ForEach(PlacementAdjustment.allCases) { field in
+                slider(field)
+            }
+            if rejectedAdjustment && !editingSlider {
+                guidance("Try a greater distance or a smaller diameter.")
+            }
+        case .locked:
+            if placement.roof.editing {
+                roofEditor
+            } else if let surface = placement.spill.editing {
+                lighting(surface)
+            } else {
+                lockedActions
+            }
+        case .recovering:
+            heading("Tracking paused", icon: "viewfinder")
+            guidance(trackingGuidance ?? "Hold steady and return to your last view.")
+            if recalibrate != nil {
+                recalibrationButton
+            } else if placement.parameters != nil {
+                resetButton
+            }
+        default:
+            heading("Finding the skyline", icon: "viewfinder")
+            guidance(trackingGuidance ?? "Move your iPhone slowly to start tracking.")
+            if recalibrate != nil { recalibrationButton }
+        }
+    }
+
+    private var alignmentControls: some View {
+        Group {
+            heading(placement.restoringPreset ? "Restore saved preset" : "Align landmark", icon: "scope")
+            guidance(placement.alignmentFailed ? "That direction can’t be aligned. Try a point near the horizon." :
+                     placement.restoringPreset ? "Return to the spot where you placed the sphere. Tap the original landmark to restore and lock." :
+                     "Tap the original skyline landmark. Your height adjustment, roof and lighting will move with it.")
+            primary("Use Center", icon: "scope", id: "align.center", action: placeAtCenter)
+            secondary("Cancel", id: "align.cancel") { placement.setAligning(false) }
+        }
     }
 
     @ViewBuilder private var lockedActions: some View {
@@ -184,12 +214,46 @@ struct SkylinePlacementView<Camera: View>: View {
         }
         secondary("Realign Landmark", id: "align") { placement.setAligning(true) }
             .accessibilityHint("Turns off automatic correction so you can tap your original landmark again.")
+        presetActions
         Toggle("Landmark correction · Beta", isOn: Binding(
             get: { placement.correctionEnabled }, set: placement.setCorrection))
             .accessibilityIdentifier("placement.correction")
         if placement.correctionEnabled {
             guidance("Frame distant buildings with reflections blocked. Keep the phone near the starting spot.")
             Text(placement.landmarkStatus).font(.caption.monospacedDigit())
+        }
+    }
+
+    @ViewBuilder private var presetActions: some View {
+        if placement.hasPresetStore && (placement.mode == .locked || placement.presetStatus != .empty) {
+            Menu {
+                if placement.mode == .locked {
+                    Button("Save Preset") {
+                        if placement.presetStatus == .empty { placement.savePreset() }
+                        else { presetConfirmation = .replace }
+                    }
+                    .accessibilityIdentifier("placement.preset.save")
+                }
+                if placement.presetStatus == .available {
+                    Button("Restore Preset", action: placement.beginRestoringPreset)
+                        .accessibilityIdentifier("placement.preset.restore")
+                }
+                if placement.presetStatus != .empty {
+                    Button("Delete Preset", role: .destructive) { presetConfirmation = .delete }
+                        .accessibilityIdentifier("placement.preset.delete")
+                }
+            } label: {
+                Label("Local Preset", systemImage: "bookmark")
+                    .frame(minHeight: 44)
+            }
+            .menuStyle(.borderlessButton)
+            .accessibilityIdentifier("placement.preset")
+        }
+        if let message = placement.presetMessage {
+            Text(message).font(.caption).accessibilityIdentifier("placement.preset.status")
+        } else if placement.presetStatus == .unreadable {
+            Text("This preset can’t be read. You can delete it.").font(.caption)
+                .accessibilityIdentifier("placement.preset.status")
         }
     }
 

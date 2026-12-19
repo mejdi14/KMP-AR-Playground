@@ -8,7 +8,7 @@ import SharedLogic
 final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessionDelegate, MTKViewDelegate {
     enum Issue { case interrupted, failed }
     @Published private(set) var issue: Issue?
-    let placement = SkylinePlacement()
+    let placement = SkylinePlacement(presetStore: .local)
 
     @Published private(set) var notice = TrackingHealth.Notice(
         reason: .initializing, coverCamera: true, offerRecalibration: false
@@ -23,7 +23,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private var cameraPass: CameraPass?
     private var opticalPass: OpticalPass?
     private let character = CharacterAnimation(seed: 14)
-    private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int)?
+    private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int, alignment: Int)?
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
@@ -52,6 +52,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
               let orientation = orientation(of: view), let frame = session.currentFrame,
               case .normal = frame.camera.trackingState,
               let displayed, displayed.registration == placement.landmarks.generation,
+              displayed.alignment == placement.alignmentGeneration,
               (0...0.2).contains(CACurrentMediaTime() - displayed.time),
               (0...0.2).contains(CACurrentMediaTime() - displayed.selection.camera.timestamp),
               let selection = displayed.selection.placement(
@@ -59,7 +60,11 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
         if placement.aligning {
-            if placement.realign(selection) { invalidateDisplay() }
+            let restoring = placement.restoringPreset
+            if placement.realign(selection) {
+                if restoring { character.restart() }
+                invalidateDisplay()
+            }
         } else if placement.roof.editing {
             placement.markRoof(selection)
         } else if placement.spill.editing != nil {
@@ -252,13 +257,14 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 let selection = DisplayedCamera(camera: camera, orientation: orientation, bounds: view.bounds)
                 // Submitted frames can be dropped, or still in flight when the user taps.
                 let registration = placement.landmarks.generation
+                let alignment = placement.alignmentGeneration
                 drawable.addPresentedHandler { [weak self, generation = displayGeneration] drawable in
                     let time = drawable.presentedTime
                     guard time > 0 else { return }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.displayGeneration == generation,
                               time > (self.displayed?.time ?? -.infinity) else { return }
-                        self.displayed = (selection, time, registration)
+                        self.displayed = (selection, time, registration, alignment)
                     }
                 }
                 #endif

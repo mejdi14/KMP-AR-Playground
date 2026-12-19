@@ -67,7 +67,18 @@ extension CameraSnapshot {
 /// All edits go through the shared experience. Cache only the small GPU payload between edits.
 @MainActor
 final class SkylinePlacement: ObservableObject {
+    enum PresetStatus { case empty, available, unreadable }
+
+    private enum Alignment {
+        case current
+        case preset(SkylinePreset)
+    }
+
     private let experience = NightSphereExperience()
+    private let presetStore: SkylinePresetStore?
+    @Published private(set) var presetStatus = PresetStatus.empty
+    @Published private(set) var presetMessage: String?
+    var hasPresetStore: Bool { presetStore != nil }
     @Published private(set) var sphere: SphereInstance?
     @Published private(set) var spill = SpillLighting()
 
@@ -76,10 +87,72 @@ final class SkylinePlacement: ObservableObject {
     var canUndoRoofline: Bool { experience.canUndoRoofline }
     let landmarks = LandmarkTracker()
     @Published private(set) var correctionEnabled = false
-    @Published private(set) var aligning = false
+    @Published private var alignment: Alignment?
+    private(set) var alignmentGeneration = 0
+    var aligning: Bool { alignment != nil }
+    var restoringPreset: Bool {
+        if case .preset = alignment { return true }
+        return false
+    }
     @Published private(set) var alignmentFailed = false
     @Published var landmarkStatus = ""
     var acceptingMarks: Bool { mode == .aiming || spill.editing != nil || roof.editing || aligning }
+
+    init(presetStore: SkylinePresetStore? = nil) {
+        self.presetStore = presetStore
+        _ = readPreset()
+    }
+
+    private func readPreset() -> SkylinePreset? {
+        switch presetStore?.read() ?? .empty {
+        case .empty: presetStatus = .empty
+        case .unreadable: presetStatus = .unreadable
+        case .available(let preset):
+            presetStatus = .available
+            return preset
+        }
+        return nil
+    }
+
+    func savePreset() {
+        guard let presetStore, mode == .locked, !acceptingMarks else { return }
+        guard let preset = experience.capturePreset() else {
+            presetMessage = "Realign to a landmark near the horizon before saving."
+            return
+        }
+        do {
+            try presetStore.save(preset)
+            presetStatus = .available
+            presetMessage = "Preset saved on this device."
+        } catch {
+            _ = readPreset()
+            presetMessage = "Couldn’t save the preset. Try again."
+        }
+    }
+
+    func beginRestoringPreset() {
+        guard (mode == .aiming || mode == .locked), !aligning, !roof.editing, spill.editing == nil else { return }
+        guard let preset = readPreset() else {
+            presetMessage = presetStatus == .empty ? "There’s no saved preset." : "This preset can’t be read."
+            return
+        }
+        setCorrection(false)
+        presetMessage = nil
+        setAlignment(.preset(preset))
+    }
+
+    func deletePreset() {
+        guard let presetStore else { return }
+        do {
+            try presetStore.delete()
+            if restoringPreset { setAligning(false) }
+            presetStatus = .empty
+            presetMessage = "Saved preset deleted."
+        } catch {
+            _ = readPreset()
+            presetMessage = "Couldn’t delete the saved preset. Try again."
+        }
+    }
 
     func setCorrection(_ enabled: Bool) {
         guard correctionEnabled != enabled, !enabled || (mode == .locked && !aligning) else { return }
@@ -91,14 +164,27 @@ final class SkylinePlacement: ObservableObject {
     func setAligning(_ enabled: Bool) {
         guard aligning != enabled, !enabled || (mode == .locked && !acceptingMarks) else { return }
         if enabled { setCorrection(false) }
+        setAlignment(enabled ? .current : nil)
+    }
+
+    private func setAlignment(_ next: Alignment?) {
         alignmentFailed = false
-        aligning = enabled
+        alignmentGeneration &+= 1
+        alignment = next
     }
 
     @discardableResult
     func realign(_ selection: SpherePlacement) -> Bool {
-        guard aligning else { return false }
-        guard experience.realign(selection: selection) else {
+        guard let alignment else { return false }
+        let aligned: Bool
+        switch alignment {
+        case .current:
+            aligned = experience.realign(selection: selection)
+        case .preset(let preset):
+            aligned = experience.restorePreset(preset: preset, selection: selection)
+            if aligned { presetMessage = "Preset restored and locked." }
+        }
+        guard aligned else {
             alignmentFailed = true
             return false
         }
@@ -179,6 +265,14 @@ final class SkylinePlacement: ObservableObject {
     }
 
     var settings: NightSphereSettings { experience.settings }
+    var style: NightSphereStyle { experience.style }
+
+    func setStyle(_ value: NightSphereStyle) {
+        guard style != value else { return }
+        objectWillChange.send()
+        experience.style = value
+    }
+
     var mode: InteractionMode { experience.mode }
     var tracking: TrackingStatus { experience.tracking }
     var parameters: PlacementParameters? { experience.placement?.parameters }
@@ -198,7 +292,7 @@ final class SkylinePlacement: ObservableObject {
 
     @discardableResult
     func place(_ selection: SpherePlacement) -> Bool {
-        guard experience.place(placement: selection) else { return false }
+        guard !aligning, experience.place(placement: selection) else { return false }
         refresh()
         return true
     }
@@ -233,8 +327,9 @@ final class SkylinePlacement: ObservableObject {
         guard experience.beginReset() else { return }
         setAligning(false)
         setCorrection(false)
+        presetMessage = nil
         _ = experience.finishReset()
-        spill = SpillLighting()
+        spill = SpillLighting(strength: Float(settings.spillStrength))
         roof = RoofMask()
         refresh()
     }
