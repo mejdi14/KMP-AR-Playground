@@ -102,9 +102,26 @@ fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUnif
     return shadeBuilding(in, u);
 }
 
-fragment float4 sphereLinear(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+static float4 shadeLinear(SphereVertex in, constant SphereUniforms &u) {
     // The authored palette is extended sRGB. Preserve values above white.
     float3 c = max(shadeBuilding(in, u).rgb, 0.0);
     float3 linear = select(powr((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
     return float4(linear, 1);
+}
+
+fragment float4 sphereLinear(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+    return shadeLinear(in, u);
+}
+
+fragment float4 sphereMasked(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
+                             texture2d<float> roof [[texture(5)]]) {
+    float4 color = shadeBuilding(in, u);
+    color.a *= roof.read(uint2(in.position.xy)).r;
+    return color;
+}
+
+fragment float4 sphereLinearMasked(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
+                                   texture2d<float> roof [[texture(5)]]) {
+    // Premultiply both energy and coverage before any bloom or lens filtering.
+    return shadeLinear(in, u) * roof.read(uint2(in.position.xy)).r;
 }

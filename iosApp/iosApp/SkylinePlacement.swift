@@ -71,8 +71,48 @@ final class SkylinePlacement: ObservableObject {
     @Published private(set) var sphere: SphereInstance?
     @Published private(set) var spill = SpillLighting()
 
+    @Published private(set) var roof = RoofMask()
+    var roofline: Roofline { experience.roofline }
+    var canUndoRoofline: Bool { experience.canUndoRoofline }
+    var acceptingMarks: Bool { mode == .aiming || spill.editing != nil || roof.editing }
+
+    func editRoof(_ editing: Bool) {
+        guard mode == .locked || !editing else { return }
+        if editing && spill.editing != nil { editLighting(nil) }
+        roof.selected = -1
+        roof.editing = editing
+    }
+
+    func selectCorner(_ index: Int32) {
+        guard roof.editing, index >= -1, index < roofline.count else { return }
+        roof.selected = index
+    }
+
+    func markRoof(_ selection: SpherePlacement) {
+        guard roof.editing else { return }
+        let index = roof.selected < 0 ? roofline.count : roof.selected
+        updateRoof(roofline.marked(index: index, selection: selection))
+    }
+
+    func updateRoof(_ revised: Roofline?) {
+        guard roof.editing, let revised, experience.setRoofline(value: revised) else { return }
+        refreshRoof()
+    }
+
+    func undoRoof() {
+        guard roof.editing, experience.undoRoofline() else { return }
+        refreshRoof()
+    }
+
+    private func refreshRoof() {
+        var next = RoofMask(roofline)
+        next.editing = roof.editing
+        roof = next
+    }
+
     func editLighting(_ surface: SpillSurface?) {
         guard mode == .locked || surface == nil else { return }
+        if surface != nil && roof.editing { editRoof(false) }
         spill.editing = surface
     }
 
@@ -115,6 +155,7 @@ final class SkylinePlacement: ObservableObject {
         objectWillChange.send()
         experience.updateTracking(status: status)
         if mode != .locked && spill.editing != nil { editLighting(nil) }
+        if mode != .locked && roof.editing { editRoof(false) }
         if mode == .scanning { _ = experience.beginAiming() }
     }
 
@@ -140,6 +181,7 @@ final class SkylinePlacement: ObservableObject {
     func beginAdjusting() {
         if experience.beginAdjusting() {
             if spill.editing != nil { editLighting(nil) }
+            if roof.editing { editRoof(false) }
             refresh()
         }
     }
@@ -152,6 +194,7 @@ final class SkylinePlacement: ObservableObject {
         guard experience.beginReset() else { return }
         _ = experience.finishReset()
         spill = SpillLighting()
+        roof = RoofMask()
         refresh()
     }
 

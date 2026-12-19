@@ -64,6 +64,25 @@ class NightSphereExperience {
     var style = NightSphereStyle.BLUE_CHARACTER
     var settings = NightSphereSettings.DEFAULT
 
+    var roofline = Roofline.EMPTY
+        private set
+    private val roofHistory = ArrayDeque<Roofline>()
+    val canUndoRoofline get() = mode == InteractionMode.LOCKED && roofHistory.isNotEmpty()
+
+    fun setRoofline(value: Roofline): Boolean {
+        if (mode != InteractionMode.LOCKED || value === roofline) return false
+        if (roofHistory.size == Roofline.MAX_POINTS) roofHistory.removeFirst()
+        roofHistory.addLast(roofline)
+        roofline = value
+        return true
+    }
+
+    fun undoRoofline(): Boolean {
+        if (!canUndoRoofline) return false
+        roofline = roofHistory.removeLast()
+        return true
+    }
+
     private val recipients = mutableMapOf<SpillSurface, SpillRegion>()
 
     fun recipient(surface: SpillSurface): SpillRegion? = recipients[surface]
@@ -144,6 +163,8 @@ class NightSphereExperience {
     fun beginReset(): Boolean {
         if (activeMode == InteractionMode.RESETTING) return false
         recipients.clear()
+        roofline = Roofline.EMPTY
+        roofHistory.clear()
         activeMode = InteractionMode.RESETTING
         placement = null
         placementBeforeAdjustment = null

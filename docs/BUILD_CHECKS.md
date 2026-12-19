@@ -72,7 +72,7 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,TrackingHealth}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,RoofMask,TrackingHealth}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
@@ -130,7 +130,7 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,SpillLighting,OpticalPass}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,SpillLighting,RoofMask,OpticalPass}.swift \
   iosApp/Tests/OpticalChecks.swift -o build/ios-baseline/optical-checks &&
 xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
 ```
@@ -144,3 +144,15 @@ Lock the sphere and open **Lighting**. Choose **Façade** or **Pavement**. Tap t
 Each area uses a tangent plane normal to its original selection ray, with up derived from gravity. Its initial range matches the sphere's placement distance. Changing range keeps the original angular size while changing parallax. The GPU projects both axes and center, then inverts their X/Y/W matrix to locate each camera pixel in the patch. It rejects negative depth, feathers the edges, favors the side nearest the sphere, and takes the stronger response where areas overlap. Camera brightness and color approximate reflectance. Deep shadows and bright signs are protected. This is a manual approximation. It cannot recognize sky inside a misplaced region or reconstruct a sloping street.
 
 The shared `DisplayPalette` supplies linear RGB. `SphereDisplay.palette` and `emission` drive the building and both patches in one frame. Blue is the live character default. The optical fixture above also writes `.blue`, `.violet`, `.amber` and `.blackout` BGRA8 files with the same marked synthetic wall and pavement at 65% spill. It checks protected pixels, existing texture, independent bloom, blackout, half visibility and a patch overlapping the opaque shell. A uniform background isolates the projected boundaries through yaw, roll, a 30 cm translation, a pan behind the camera and an exact return. The world-lock fixture checks the editing flow. On hardware, verify the outline follows real landmarks through rotation and a short step, including during tracking recovery, and tune the range before judging reflected color.
+
+## Foreground roof calibration
+
+Lock the sphere and choose **Roofline**. Tap corners in order from one end of the roof to the other, or pan to each corner and choose **Mark at Center**. The first point shows a marker. Each subsequent point adds a segment. Two taps at the same horizontal direction but different heights form a step. Only the span between traced corners hides the sphere, so extend the ends past its glow. Keep the trace on the actual foreground.
+
+Choose a numbered point from **Edit** to highlight it in orange. Tap its new location or use **Remove Point**. A move returns to adding points. **Distance** sets the estimated range in meters for the whole trace when released. Walk a short distance sideways and adjust if the edge slides against the roof. **Undo** reverses up to 32 changes including **Clear Roof**. **Done** hides the guide. Tracking loss closes the editor and preserves the trace until tracking recovers. Reset and recalibration discard it.
+
+The shared `NightSphereExperience.roofline` stores up to 32 ordered `RoofVertex` pairs of original tap origin and world position. Range defaults to 100 m and accepts 5–2000 m. It affects parallax only. This manual mask assumes the traced surface is in front, with no LiDAR requirement. A single range approximates a façade and will drift for multiple buildings at very different distances. For local presets, transform **both** points of each pair into the realigned world, validate with `RoofVertex.create` and `Roofline.create`, then use `setRoofline` while locked.
+
+The GPU projects each segment with the world-down direction at infinity as its third vertex, then clips before perspective division. Four-sample coverage is resolved into a single-channel visibility texture. Hidden light is removed before bloom and the final pass gates the building, glow and spill together. Effects-off uses the same visibility with a depth prepass. There is no mask draw with fewer than two corners.
+
+Run the shared, world-lock and optical checks above. The optical command writes a synthetic stepped roof to `build/ios-baseline/t11.roof.bgra` when given the example prefix. To check Metal API validation, prefix its `xcrun simctl spawn` command with `SIMCTL_CHILD_MTL_DEBUG_LAYER=1`. The checks cover partial pixels, hidden shell and bloom, protected foreground pixels, tracking fade, viewport crossings, roll, aspect change, a 30 cm translation, two proxy ranges and the editing guide. On a phone, also check a steep downward view, stepped roofs, panning away and back and recovery after interruption against real edges.

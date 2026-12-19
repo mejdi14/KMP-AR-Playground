@@ -24,7 +24,7 @@ struct OpticalChecks {
         character.update(timestampSeconds: 0.7)
         let opening = SphereDisplay(character: character)
         let target = MTLRenderPassDescriptor()
-        func texture(_ format: MTLPixelFormat, _ storage: MTLStorageMode) -> MTLTexture {
+        func texture(_ format: MTLPixelFormat, _ storage: MTLStorageMode, width: Int = width, height: Int = height) -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
                                                              height: height, mipmapped: false)
             d.storageMode = storage
@@ -41,18 +41,31 @@ struct OpticalChecks {
         func render(_ name: String? = nil, quality: OpticalPass.Quality = .high, yaw: Float = 0,
                     strength: Float = 0.35, visibility: Float = 1,
                     display: SphereDisplay? = nil, spill: SpillLighting = SpillLighting(),
-                    pose: CameraSnapshot? = nil, background: CVPixelBuffer? = nil) throws -> [UInt32] {
+                    pose: CameraSnapshot? = nil, background: CVPixelBuffer? = nil,
+                    roof: RoofMask = RoofMask()) throws -> [UInt32] {
             pass.quality = quality
             let commands = queue.makeCommandBuffer()!
             let camera = pose ?? snapshot(yaw: yaw)
+            let width = Int(camera.viewport.width), height = Int(camera.viewport.height)
+            let output: MTLTexture
+            if width != color.width || height != color.height {
+                output = texture(CameraPass.colorFormat, .shared, width: width, height: height)
+                target.depthAttachment.texture = texture(CameraPass.depthFormat, .private, width: width, height: height)
+            } else {
+                output = color
+                if target.depthAttachment.texture?.width != width {
+                    target.depthAttachment.texture = texture(CameraPass.depthFormat, .private)
+                }
+            }
+            target.colorAttachments[0].texture = output
             try pass.encode(image: background ?? image, cameraPass: cameraPass, camera: camera, commands: commands,
                             target: target, sphere: sphere, display: display ?? opening,
-                            visibility: visibility, bloomStrength: strength, spill: spill)
+                            visibility: visibility, bloomStrength: strength, spill: spill, roof: roof)
             commands.commit()
             commands.waitUntilCompleted()
-            precondition(commands.status == .completed)
+            precondition(commands.status == .completed, "Frame \(name ?? quality.rawValue), roof \(roof.points.count), guide \(roof.editing), \(width) px. \(String(describing: commands.error))")
             var pixels = [UInt32](repeating: 0, count: width * height)
-            color.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            output.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
             if let name, CommandLine.arguments.count > 2 {
                 try pixels.withUnsafeBytes {
                     try Data($0).write(to: URL(fileURLWithPath: CommandLine.arguments[2] + "." + name + ".bgra"))
@@ -177,21 +190,81 @@ struct OpticalChecks {
         let returned = try render(strength: 0, spill: wallOnly, background: gray)
         precondition(returned == home)
         print("Spill passed. Palette, power, texture, protected pixels, shell coverage, roll, yaw and return.")
+        func trace(_ corners: [(Double, Double)], depth: Double = 50) -> RoofMask {
+            var line = Roofline.companion.EMPTY.adjusted(depthMeters: depth)!
+            for (x, y) in corners {
+                let p = WorldPoint.companion.create(xMeters: (x - 960) / 2.4, yMeters: (540 - y) / 2.4,
+                                                    zMeters: -500)!
+                let tap = SpherePlacement(origin: origin, center: p, parameters: PlacementParameters.companion.DEFAULT)
+                line = line.marked(index: line.count, selection: tap)!
+            }
+            return RoofMask(line)
+        }
+        let roof = trace([(-200, 600.5), (2150, 600.5)])
+        for quality: OpticalPass.Quality in [.off, .balanced, .high] {
+            let frame = try render(quality: quality, spill: spill, roof: roof)
+            let base = quality == .off ? raw : quality == .balanced ? balanced : lit
+            let boundary = 600 * width + 960
+            precondition(frame[crown] == base[crown])
+            precondition(frame[boundary] & 255 > camera[boundary] & 255 + 20)
+            precondition(frame[boundary] & 255 + 20 < base[boundary] & 255)
+            // Includes lit shell, plinth, lower halo, facade and road.
+            precondition(frame[(601 * width)...].elementsEqual(camera[(601 * width)...]))
+        }
+        // A completely hidden display must not feed glow above the roof.
+        let hidden = try render(strength: 1, roof: trace([(460, 330), (1460, 330)]))
+        precondition(hidden == camera)
+        let halfHidden = try render(visibility: 0.5, spill: spill, roof: roof)
+        precondition(halfHidden[(601 * width)...].elementsEqual(camera[(601 * width)...]))
+        let wallEdge = trace([(960, 550), (1600, 550)])
+        for (depth, expected) in [(50.0, 953), (100.0, 956)] {
+            let relative = trace([(960, 550), (1600, 550)], depth: depth)
+            let shifted = try render(strength: 0, pose: snapshot(yaw: 0, lateral: 0.30),
+                                     background: gray, roof: relative)
+            let start = (900...1010).first { shifted[610 * width + $0] & 255 == 48 }!
+            precondition(abs(start - expected) <= 1)
+        }
+        let centered = try render(strength: 0, background: gray, roof: wallEdge)
+        precondition(centered[610 * width + 959] & 255 > 180 && centered[610 * width + 960] & 255 == 48)
+        let horizon = trace([(-250, 540), (2200, 540)])
+        for angle: Float in [0.4, -0.5] {
+            let rotated = try render(strength: 0, pose: snapshot(yaw: 0, roll: angle), background: gray, roof: horizon)
+            for x in stride(from: 890, through: 1030, by: 10) {
+                let y = 540 + (Float(x) + 0.5 - 960) * tan(angle)
+                let edge = (480...610).first { rotated[$0 * width + x] & 255 == 48 }!
+                precondition(abs(Float(edge) - y) <= 1)
+            }
+        }
+        let portrait = try render(strength: 0, pose: snapshot(yaw: 0, width: height, height: width),
+                                  background: gray, roof: horizon)
+        precondition(portrait[959 * height + 540] & 255 > 180 && portrait[960 * height + 540] & 255 == 48)
+        let homeAgain = try render(strength: 0, background: gray, roof: wallEdge)
+        precondition(homeAgain == centered)
+        var guide = wallEdge
+        guide.editing = true
+        guide.selected = 0
+        let editing = try render(quality: .off, roof: guide)
+        precondition(editing[550 * width + 960] & 255 < 40)
+        let stepped = trace([(680, 648), (875, 648), (875, 607), (1000, 607), (1000, 636), (1260, 636)])
+        _ = try render("roof", spill: spill, background: testImage(roof: true), roof: stepped)
+        print("Roof passed. Fractional coverage, hidden energy, offscreen endpoints, roll, parallax, resize and editing.")
+
     }
 
-    static func snapshot(yaw: Float, roll: Float = 0, lateral: Float = 0) -> CameraSnapshot {
+    static func snapshot(yaw: Float, roll: Float = 0, lateral: Float = 0,
+                         width: Int = width, height: Int = height) -> CameraSnapshot {
         var view = simd_float4x4(simd_quatf(angle: -roll, axis: [0, 0, 1]) *
                                  simd_quatf(angle: -yaw, axis: [0, 1, 0]))
         view.columns.3 = view * SIMD4(-lateral, 0, 0, 1)
         let near = Float(CameraSnapshot.near), far = Float(CameraSnapshot.far)
-        var p = simd_float4x4(diagonal: [1200/960, 1200/540, far / (near - far), 0])
+        var p = simd_float4x4(diagonal: [2400/Float(width), 2400/Float(height), far / (near - far), 0])
         p.columns.2.w = -1
         p.columns.3.z = near * p.columns.2.z
         return CameraSnapshot(timestamp: 1, viewport: CGSize(width: width, height: height),
                               view: view, projection: p, imageToDisplay: .identity)
     }
 
-    static func testImage(uniform: Bool = false) -> CVPixelBuffer {
+    static func testImage(uniform: Bool = false, roof: Bool = false) -> CVPixelBuffer {
         let options: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
                                        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
         var image: CVPixelBuffer?
@@ -218,6 +291,15 @@ struct OpticalChecks {
                         if abs(y - 840) < 3 { value = 0 }
                     } else if (260...385).contains(x) && (365...700).contains(y) {
                         value = (x % 18 < 5 && y % 19 < 6) ? 92 : 21
+                    }
+                    if roof && (680..<1260).contains(x) {
+                        let top = x < 875 ? 648 : x < 1000 ? 607 : 636
+                        if y >= top {
+                            value = y - top < 5 ? 49 : 22
+                            if x % 40 < 17 && (y - top) % 32 > 16 {
+                                value = (x / 40 + y / 32) % 7 == 0 ? 120 : 11
+                            }
+                        }
                     }
                     bytes[y * stride + x] = plane == 0 ? (uniform ? 48 : value) : 128
                 }

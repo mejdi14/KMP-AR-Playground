@@ -117,6 +117,8 @@ struct SphereDisplay {
 final class SpherePass {
     private let pipeline: MTLRenderPipelineState
     private let linear: MTLRenderPipelineState
+    private let masked: MTLRenderPipelineState
+    private let maskedLinear: MTLRenderPipelineState
     private let depthOnly: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
     private let visibleSurface: MTLDepthStencilState
@@ -140,10 +142,14 @@ final class SpherePass {
         color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         descriptor.depthAttachmentPixelFormat = CameraPass.depthFormat
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.fragmentFunction = library.makeFunction(name: "sphereMasked")
+        masked = try device.makeRenderPipelineState(descriptor: descriptor)
         color.isBlendingEnabled = false
         color.pixelFormat = .rgba16Float
         descriptor.fragmentFunction = library.makeFunction(name: "sphereLinear")
         linear = try device.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.fragmentFunction = library.makeFunction(name: "sphereLinearMasked")
+        maskedLinear = try device.makeRenderPipelineState(descriptor: descriptor)
         color.pixelFormat = CameraPass.colorFormat
         descriptor.fragmentFunction = nil
         color.writeMask = []
@@ -169,7 +175,8 @@ final class SpherePass {
     }
 
     func encode(sphere: SphereInstance, camera: CameraSnapshot, encoder: MTLRenderCommandEncoder,
-                visibility: Float = 1, display: SphereDisplay = SphereDisplay(), hdr: Bool = false) {
+                visibility: Float = 1, display: SphereDisplay = SphereDisplay(), hdr: Bool = false,
+                roof: MTLTexture? = nil) {
         guard visibility > 0 else { return }
         let modelView = camera.view * sphere.model
         var clip = camera.projection * modelView
@@ -191,12 +198,17 @@ final class SpherePass {
                                           indexBuffer: indices, indexBufferOffset: 0)
         }
         // During recovery, only blend the nearest surface where the lip and shell overlap.
-        if visibility < 1 && !hdr {
+        if (visibility < 1 || roof != nil) && !hdr {
             encoder.setRenderPipelineState(depthOnly)
             draw()
             encoder.setDepthStencilState(visibleSurface)
         }
-        encoder.setRenderPipelineState(hdr ? linear : pipeline)
+        if let roof {
+            encoder.setFragmentTexture(roof, index: 5)
+            encoder.setRenderPipelineState(hdr ? maskedLinear : masked)
+        } else {
+            encoder.setRenderPipelineState(hdr ? linear : pipeline)
+        }
         draw()
     }
 }

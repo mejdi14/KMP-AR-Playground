@@ -47,7 +47,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func place(at point: CGPoint) {
-        guard activity.rendering, placement.mode == .aiming || placement.spill.editing != nil,
+        guard activity.rendering, placement.acceptingMarks,
               let view = surface,
               let orientation = orientation(of: view), let frame = session.currentFrame,
               case .normal = frame.camera.trackingState,
@@ -57,7 +57,9 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
-        if placement.spill.editing != nil {
+        if placement.roof.editing {
+            placement.markRoof(selection)
+        } else if placement.spill.editing != nil {
             placement.markRecipient(selection)
         } else if placement.place(selection) {
             character.restart()
@@ -231,7 +233,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 character.update(timestampSeconds: camera.timestamp)
                 visible = sphere
             }
-            if visible == nil || placement.spill.editing != nil {
+            if visible == nil || placement.acceptingMarks {
                 // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
                 #if !targetEnvironment(simulator)
                 let selection = DisplayedCamera(camera: camera, orientation: orientation, bounds: view.bounds)
@@ -253,7 +255,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                                    commands: commands, target: descriptor, sphere: visible,
                                    display: visible == nil ? SphereDisplay() : SphereDisplay(character: character),
                                    visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength),
-                                   spill: placement.spill)
+                                   spill: placement.spill, roof: placement.roof)
         } catch {
             fail()
             return nil

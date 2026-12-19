@@ -7,6 +7,7 @@ struct SkylinePlacementView<Camera: View>: View {
     @State private var cleanView = false
     @State private var confirmingReset = false
     @State private var editingSlider = false
+    @State private var draftDepth: Double?
     @State private var rejectedAdjustment = false
 
     var controlsAvailable = true
@@ -22,7 +23,7 @@ struct SkylinePlacementView<Camera: View>: View {
         ZStack {
             camera()
                 .overlay {
-                    if controlsAvailable && (placement.mode == .aiming || placement.spill.editing != nil) {
+                    if controlsAvailable && placement.acceptingMarks {
                         Image(systemName: "plus.viewfinder")
                             .font(.system(size: 46, weight: .light))
                             .foregroundStyle(.white)
@@ -56,8 +57,10 @@ struct SkylinePlacementView<Camera: View>: View {
             if !available {
                 confirmingReset = false
                 if placement.spill.editing != nil { placement.editLighting(nil) }
+                if placement.roof.editing { placement.editRoof(false) }
             }
         }
+        .onChange(of: placement.roof.editing) { _, _ in draftDepth = nil }
         .onChange(of: recalibrate != nil) { _, _ in confirmingReset = false }
         .confirmationDialog(recalibrate == nil ? "Reset placement?" : "Recalibrate tracking?",
                             isPresented: $confirmingReset, titleVisibility: .visible) {
@@ -92,7 +95,9 @@ struct SkylinePlacementView<Camera: View>: View {
                 panelContent(spacing: spacing).fixedSize(horizontal: false, vertical: true)
                 ScrollView { panelContent(spacing: spacing) }
             }
-            if placement.spill.editing != nil {
+            if placement.roof.editing {
+                primary("Done", icon: "checkmark", id: "roof.done") { placement.editRoof(false) }
+            } else if placement.spill.editing != nil {
                 primary("Done", icon: "checkmark", id: "lighting.done") { placement.editLighting(nil) }
             } else if placement.mode == .adjusting {
                 pairedActions {
@@ -132,7 +137,9 @@ struct SkylinePlacementView<Camera: View>: View {
                     guidance("Try a greater distance or a smaller diameter.")
                 }
             case .locked:
-                if let surface = placement.spill.editing {
+                if placement.roof.editing {
+                    roofEditor
+                } else if let surface = placement.spill.editing {
                     lighting(surface)
                 } else {
                     lockedActions
@@ -163,7 +170,62 @@ struct SkylinePlacementView<Camera: View>: View {
         } secondary: {
             resetButton
         }
-        secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+        pairedActions {
+            secondary("Roofline", id: "roof") { placement.editRoof(true) }
+        } secondary: {
+            secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+        }
+    }
+
+    @ViewBuilder private var roofEditor: some View {
+        let line = placement.roofline
+        let limits = Roofline.companion
+        let selected = placement.roof.selected
+        let full = line.count >= limits.MAX_POINTS
+        heading("Foreground roof", icon: "building.2")
+        guidance(selected >= 0 ? "Tap to move the highlighted point."
+                 : full ? "Point limit reached. Choose a point to move or remove."
+                 : "Tap corners in order along the roof. Two points hide the sphere below the line.")
+        if line.count > 0 {
+            Picker("Edit", selection: Binding(get: { selected }, set: placement.selectCorner)) {
+                Text("Add point").tag(Int32(-1))
+                ForEach(0..<line.count, id: \.self) { i in
+                    Text("Point \(i + 1)").tag(i)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("placement.roof.point")
+        }
+        secondary("Mark at Center", id: "roof.mark", action: placeAtCenter)
+            .disabled(full && selected < 0)
+        if selected >= 0 {
+            secondary("Remove Point", id: "roof.remove") { placement.updateRoof(line.removing(index: selected)) }
+        }
+        let depth = draftDepth ?? line.depthMeters
+        Text("Distance · \(Int(depth)) m").font(.subheadline.monospacedDigit()).accessibilityHidden(true)
+        Slider(value: Binding(get: { log2(depth) }, set: { value in
+            let meters = exp2(value).rounded()
+            if draftDepth != nil { draftDepth = meters }
+            else { placement.updateRoof(line.adjusted(depthMeters: meters)) }
+        }), in: log2(limits.MIN_DEPTH)...log2(limits.MAX_DEPTH)) {
+            Text("Roof distance")
+        } onEditingChanged: { editing in
+            if editing {
+                draftDepth = line.depthMeters
+            } else if let value = draftDepth {
+                placement.updateRoof(placement.roofline.adjusted(depthMeters: value))
+                draftDepth = nil
+            }
+        }
+        .frame(minHeight: 44)
+        .accessibilityValue(Text("\(Int(depth)) meters"))
+        .accessibilityIdentifier("placement.roof.depth")
+        pairedActions {
+            secondary("Undo", id: "roof.undo", action: placement.undoRoof).disabled(!placement.canUndoRoofline)
+        } secondary: {
+            secondary("Clear Roof", id: "roof.clear") { placement.updateRoof(line.cleared()) }
+                .disabled(line.count == 0)
+        }
     }
 
     @ViewBuilder private func lighting(_ surface: SpillSurface) -> some View {

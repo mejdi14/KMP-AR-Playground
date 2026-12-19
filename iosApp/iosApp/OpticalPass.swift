@@ -16,6 +16,7 @@ final class OpticalPass {
     }
 
     private let spherePass: SpherePass
+    private let roofPass: RoofPass
     private let composite: MTLRenderPipelineState
     private let reduce: MTLComputePipelineState
     private var building: MTLTexture?
@@ -23,6 +24,7 @@ final class OpticalPass {
     var quality = Quality.requested
 
     init(device: MTLDevice, library: MTLLibrary) throws {
+        roofPass = try RoofPass(device: device, library: library)
         spherePass = try SpherePass(device: device, library: library)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "Camera and optical response"
@@ -45,7 +47,7 @@ final class OpticalPass {
     }
 
     private func drawBuilding(_ sphere: SphereInstance, _ display: SphereDisplay, _ camera: CameraSnapshot,
-                              _ depth: MTLTexture, _ commands: MTLCommandBuffer) throws -> MTLTexture {
+                              _ depth: MTLTexture, _ commands: MTLCommandBuffer, _ mask: MTLTexture?) throws -> MTLTexture {
         if building?.width != depth.width || building?.height != depth.height {
             levels.removeAll()
             building = try texture(commands.device, depth.width, depth.height, .renderTarget)
@@ -63,7 +65,7 @@ final class OpticalPass {
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
             throw SpherePass.Failure.resources
         }
-        spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, display: display, hdr: true)
+        spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, display: display, hdr: true, roof: mask)
         encoder.endEncoding()
         return building
     }
@@ -94,13 +96,16 @@ final class OpticalPass {
     func encode(image: CVPixelBuffer, cameraPass: CameraPass, camera: CameraSnapshot,
                 commands: MTLCommandBuffer, target: MTLRenderPassDescriptor,
                 sphere: SphereInstance?, display: SphereDisplay, visibility: Float,
-                bloomStrength: Float, spill: SpillLighting = SpillLighting()) throws {
+                bloomStrength: Float, spill: SpillLighting = SpillLighting(),
+                roof: RoofMask = RoofMask()) throws {
+        let visible = sphere != nil && visibility > 0
+        let mask = visible ? try roofPass.visibility(roof, camera, commands) : nil
         var pipeline: MTLRenderPipelineState?
         var layers: (MTLTexture, MTLTexture, MTLTexture)?
         var optics = SIMD4<Float>.zero
         if let sphere, visibility > 0, quality != .off {
             guard let depth = target.depthAttachment.texture else { throw SpherePass.Failure.resources }
-            let shell = try drawBuilding(sphere, display, camera, depth, commands)
+            let shell = try drawBuilding(sphere, display, camera, depth, commands, mask)
             let strength = bloomStrength.isFinite ? min(1, max(0, bloomStrength)) : 0
             let (tight, wide) = strength > 0 ? try bloom(shell, commands) : (shell, shell)
             layers = (shell, tight, wide)
@@ -117,6 +122,9 @@ final class OpticalPass {
             var lighting = spill.uniforms(camera: camera, sphere: sphere, display: display)
             encoder.setFragmentBytes(&lighting, length: MemoryLayout.size(ofValue: lighting), index: 1)
             encoder.setFragmentBytes(&optics, length: MemoryLayout.size(ofValue: optics), index: 0)
+            var hasRoof: UInt32 = mask == nil ? 0 : 1
+            encoder.setFragmentBytes(&hasRoof, length: 4, index: 2)
+            encoder.setFragmentTexture(mask ?? layers.0, index: 5)
             encoder.setFragmentTexture(layers.0, index: 2)
             encoder.setFragmentTexture(layers.1, index: 3)
             encoder.setFragmentTexture(layers.2, index: 4)
@@ -125,7 +133,8 @@ final class OpticalPass {
                               encoder: encoder, composite: pipeline)
         if let sphere, quality == .off {
             spherePass.encode(sphere: sphere, camera: camera, encoder: encoder,
-                              visibility: visibility, display: display)
+                              visibility: visibility, display: display, roof: mask)
         }
+        if visible { roofPass.outline(roof, camera, encoder) }
     }
 }

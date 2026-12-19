@@ -90,13 +90,19 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
                                  texture2d<float> building [[texture(2)]],
                                  texture2d<float> tight [[texture(3)]],
                                  texture2d<float> wide [[texture(4)]],
+                                 texture2d<float> roof [[texture(5)]],
+                                 constant uint &hasRoof [[buffer(2)]],
                                  constant float4 &optics [[buffer(0)]],
                                  constant SpillLighting &spill [[buffer(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     const float3 rgb = cameraRGB(in, luma, chroma);
     const float2 texel = 1.0 / float2(building.get_width(), building.get_height());
     const float2 uv = in.position.xy * texel;
-    float4 shell = building.read(uint2(in.position.xy));
+    const float visibility = hasRoof ? roof.read(uint2(in.position.xy)).r : 1;
+    if (visibility == 0) return float4(rgb, 1);
+    // Restore straight radiance for tone mapping. Apply the fractional roof
+    // coverage to the complete effect exactly once, including spill and glow.
+    float4 shell = building.read(uint2(in.position.xy)) / visibility;
     float3 glow = float3(0);
     if (optics.x > 0) {
         glow = mix(tight.sample(s, uv).rgb, wide.sample(s, uv).rgb, 0.46) * (0.18 * optics.x);
@@ -141,5 +147,34 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     float3 result = mix(surface, shell.rgb, shell.a);
     // Reduce scattering at existing bright lights using remaining headroom.
     result += glow * (1 - result);
-    return float4(encodeSDR(mix(scene, result, optics.y)), 1);
+    return float4(encodeSDR(mix(scene, result, optics.y * visibility)), 1);
+}
+
+// A vertical half-plane strip projects to a triangle whose third vertex is
+// the vanishing point of gravity. Hardware clips homogeneous X/Y/W even when
+// both corners are outside the viewport. Depth is irrelevant for this matte.
+vertex float4 roofVertex(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]],
+                         constant float4x4 &clip [[buffer(1)]]) {
+    uint i = id % 3;
+    float4 point = i == 2 ? float4(0, -1, 0, 0) : corners[id / 3 + i];
+    float4 p = clip * point;
+    return float4(p.xy, 0.5 * p.w, p.w);
+}
+
+fragment float roofFragment() { return 0; }
+
+struct RoofCorner {
+    float4 position [[position]];
+    float size [[point_size]];
+    float selected;
+};
+
+vertex RoofCorner cornerVertex(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]],
+                               constant float4x4 &clip [[buffer(1)]], constant int &selected [[buffer(2)]]) {
+    bool highlight = int(id) == selected;
+    return { clip * corners[id], highlight ? 27.0f : 17.0f, highlight ? 1.0f : 0.0f };
+}
+
+fragment float4 cornerFragment(RoofCorner in [[stage_in]]) {
+    return float4(mix(float3(0.28, 1, 1), float3(1, 0.63, 0.08), in.selected), 1);
 }
