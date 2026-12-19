@@ -7,12 +7,14 @@ android-targetSdk = "37"
 androidx-activity = "1.13.0"
 androidx-lifecycle = "2.11.1"
 androidx-testRunner = "1.7.0"
+arcore = "1.58.0"
 composeMultiplatform = "1.13.0"
 kotlin = "2.5.0"
 kotlinx-serialization = "1.11.0"
 material3 = "1.13.0"
 
 [libraries]
+arcore = { module = "com.google.ar:core", version.ref = "arcore" }
 androidx-lifecycle-viewmodelCompose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidx-lifecycle" }
 androidx-lifecycle-runtimeCompose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidx-lifecycle" }
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform" }

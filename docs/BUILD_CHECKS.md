@@ -241,3 +241,16 @@ SIMCTL_CHILD_SKYLINE_PROFILE=1 iosApp/Tests/replay.sh
 **Observed locally.** Unsigned Debug simulator and iOS builds passed. The iOS 26.5 simulator ran the production shaders with Metal validation including full and compact roof boundaries, portrait resizing, a subpixel marker check and a return to high. Synthetic tests exercised interruption, recovery, timing pressure and thermal transitions. An optimized offscreen run measured 61 samples from 35–45 s after five warmups at 1920 × 1080 with a 350 m diameter at 500 m. Median / nearest-rank p95 elapsed time was 2.29 / 4.58 ms high and 0.91 / 0.99 ms compact. This includes shared animation, encoding and a synchronous GPU wait, excluding readback, ARKit and display. Simulator GPU timestamps and zero allocated-byte counters cannot establish phone performance.
 
 **Pending on iPhone 15 Pro.** A paired phone appeared in the inventory, with no local app provisioning profile or team override. No installation, live camera test or apartment measurement was performed. Follow [the field protocol](IPHONE_FIELD_CHECK.md) before treating frame rate, tracking or thermal behavior as verified.
+
+## Android camera startup
+
+The Android app is AR Required for Google Play device filtering. Sideloaded devices without compatible ARCore or OpenGL ES 3 show the unsupported screen. On supported devices, **Open camera** leads to the camera permission explanation. After an ordinary denial, **Allow camera** requests permission again. When Android suppresses the prompt, **Open Settings** opens the app’s permission settings. Returning with permission granted continues setup. ARCore can then prompt to install or update Google Play Services for AR. Declining returns to **Try again**. The notice screen links to Google’s privacy policy. [ARCore setup](https://developers.google.com/ar/develop/java/enable-arcore), [Android permission guidance](https://developer.android.com/training/permissions/requesting), [ARCore privacy requirements](https://developers.google.com/ar/develop/privacy-requirements)
+
+```sh
+JAVA_TOOL_OPTIONS='-Djava.net.preferIPv6Addresses=true' ./gradlew \
+  :androidApp:assembleDebug :androidApp:testDebugUnitTest \
+  :sharedLogic:testAndroidHostTest :sharedUI:testAndroidHostTest \
+  -Pkotlin.compiler.execution.strategy=in-process --console=plain
+```
+
+The Android host tests exercise the permission decisions and the shared control flow through the native host state. On a device, start from a fresh install and check denial, repeated denial, Settings recovery, canceled service installation, background and foreground, and rotation after a lock. A host test run does not exercise Android’s system dialogs or the camera.
