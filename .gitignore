@@ -5,6 +5,13 @@
 xcuserdata
 !src/**/build/
 local.properties
+/iosApp/Configuration/Local.xcconfig
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.jks
+*.keystore
 .idea
 .DS_Store
 captures
