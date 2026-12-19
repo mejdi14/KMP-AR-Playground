@@ -83,8 +83,9 @@ final class OpticalPass {
             encoder.setBytes(&first, length: 4, index: 0)
             encoder.setTexture(i == 0 ? source : levels[i - 1], index: 0)
             encoder.setTexture(result, index: 1)
-            encoder.dispatchThreads(MTLSize(width: result.width, height: result.height, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            encoder.dispatchThreadgroups(MTLSize(width: (result.width + 7) / 8,
+                                                 height: (result.height + 7) / 8, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         }
         encoder.endEncoding()
         return (levels[1], levels[count - 1])

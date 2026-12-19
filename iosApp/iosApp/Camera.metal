@@ -36,6 +36,7 @@ fragment float4 cameraFragment(CameraVertex in [[stage_in]],
 kernel void reduceGlow(texture2d<float, access::sample> source [[texture(0)]],
                        texture2d<half, access::write> result [[texture(1)]],
                        constant uint &first [[buffer(0)]], uint2 id [[thread_position_in_grid]]) {
+    if (id.x >= result.get_width() || id.y >= result.get_height()) return;
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = (float2(id) + 0.5) / float2(result.get_width(), result.get_height());
     float2 d = 1.0 / float2(source.get_width(), source.get_height());
