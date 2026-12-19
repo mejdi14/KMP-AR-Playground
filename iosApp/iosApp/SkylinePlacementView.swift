@@ -74,7 +74,7 @@ struct SkylinePlacementView<Camera: View>: View {
         GeometryReader { geometry in
             let wide = geometry.size.width > geometry.size.height * 1.25
             let width = wide ? min(geometry.size.width * 0.45, 366) : 394
-            panel
+            panel(compact: wide && geometry.size.height < 380)
                 .frame(maxWidth: width, maxHeight: wide ? .infinity : geometry.size.height * 0.45)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .trailing : .bottom)
                 .padding(.horizontal, 16)
@@ -82,11 +82,12 @@ struct SkylinePlacementView<Camera: View>: View {
         }
     }
 
-    private var panel: some View {
-        VStack(spacing: 12) {
+    private func panel(compact: Bool) -> some View {
+        let spacing: CGFloat = compact ? 6 : 12
+        return VStack(spacing: spacing) {
             ViewThatFits(in: .vertical) {
-                panelContent.fixedSize(horizontal: false, vertical: true)
-                ScrollView { panelContent }
+                panelContent(spacing: spacing).fixedSize(horizontal: false, vertical: true)
+                ScrollView { panelContent(spacing: spacing) }
             }
             if placement.mode == .adjusting {
                 pairedActions {
@@ -98,7 +99,8 @@ struct SkylinePlacementView<Camera: View>: View {
                 }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, compact ? 10 : 16)
         .background {
             let outline = RoundedRectangle(cornerRadius: 22)
             outline.fill(ink.opacity(0.94))
@@ -109,8 +111,8 @@ struct SkylinePlacementView<Camera: View>: View {
         .tint(accent)
     }
 
-    private var panelContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func panelContent(spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
             switch placement.mode {
             case .aiming:
                 heading("Aim at the skyline", icon: "viewfinder")
