@@ -74,7 +74,40 @@ final class SkylinePlacement: ObservableObject {
     @Published private(set) var roof = RoofMask()
     var roofline: Roofline { experience.roofline }
     var canUndoRoofline: Bool { experience.canUndoRoofline }
-    var acceptingMarks: Bool { mode == .aiming || spill.editing != nil || roof.editing }
+    let landmarks = LandmarkTracker()
+    @Published private(set) var correctionEnabled = false
+    @Published private(set) var aligning = false
+    @Published private(set) var alignmentFailed = false
+    @Published var landmarkStatus = ""
+    var acceptingMarks: Bool { mode == .aiming || spill.editing != nil || roof.editing || aligning }
+
+    func setCorrection(_ enabled: Bool) {
+        guard correctionEnabled != enabled, !enabled || (mode == .locked && !aligning) else { return }
+        landmarks.reset()
+        landmarkStatus = ""
+        correctionEnabled = enabled
+    }
+
+    func setAligning(_ enabled: Bool) {
+        guard aligning != enabled, !enabled || (mode == .locked && !acceptingMarks) else { return }
+        if enabled { setCorrection(false) }
+        alignmentFailed = false
+        aligning = enabled
+    }
+
+    @discardableResult
+    func realign(_ selection: SpherePlacement) -> Bool {
+        guard aligning else { return false }
+        guard experience.realign(selection: selection) else {
+            alignmentFailed = true
+            return false
+        }
+        setAligning(false)
+        refreshRoof()
+        refreshLighting()
+        refresh()
+        return true
+    }
 
     func editRoof(_ editing: Bool) {
         guard mode == .locked || !editing else { return }
@@ -154,6 +187,10 @@ final class SkylinePlacement: ObservableObject {
         guard tracking != status else { return }
         objectWillChange.send()
         experience.updateTracking(status: status)
+        if mode != .locked {
+            landmarks.suspend()
+            setAligning(false)
+        }
         if mode != .locked && spill.editing != nil { editLighting(nil) }
         if mode != .locked && roof.editing { editRoof(false) }
         if mode == .scanning { _ = experience.beginAiming() }
@@ -180,6 +217,8 @@ final class SkylinePlacement: ObservableObject {
 
     func beginAdjusting() {
         if experience.beginAdjusting() {
+            setAligning(false)
+            setCorrection(false)
             if spill.editing != nil { editLighting(nil) }
             if roof.editing { editRoof(false) }
             refresh()
@@ -192,6 +231,8 @@ final class SkylinePlacement: ObservableObject {
 
     func reset() {
         guard experience.beginReset() else { return }
+        setAligning(false)
+        setCorrection(false)
         _ = experience.finishReset()
         spill = SpillLighting()
         roof = RoofMask()

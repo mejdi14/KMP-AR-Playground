@@ -56,6 +56,7 @@ struct SkylinePlacementView<Camera: View>: View {
         .onChange(of: controlsAvailable) { _, available in
             if !available {
                 confirmingReset = false
+                placement.setAligning(false)
                 if placement.spill.editing != nil { placement.editLighting(nil) }
                 if placement.roof.editing { placement.editRoof(false) }
             }
@@ -137,7 +138,13 @@ struct SkylinePlacementView<Camera: View>: View {
                     guidance("Try a greater distance or a smaller diameter.")
                 }
             case .locked:
-                if placement.roof.editing {
+                if placement.aligning {
+                    heading("Align landmark", icon: "scope")
+                    guidance(placement.alignmentFailed ? "That direction can’t be aligned. Try another point near the horizon." :
+                             "Tap the original skyline landmark. Your height adjustment, roof and lighting will move with it.")
+                    primary("Use Center", icon: "scope", id: "align.center", action: placeAtCenter)
+                    secondary("Cancel", id: "align.cancel") { placement.setAligning(false) }
+                } else if placement.roof.editing {
                     roofEditor
                 } else if let surface = placement.spill.editing {
                     lighting(surface)
@@ -174,6 +181,15 @@ struct SkylinePlacementView<Camera: View>: View {
             secondary("Roofline", id: "roof") { placement.editRoof(true) }
         } secondary: {
             secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+        }
+        secondary("Realign Landmark", id: "align") { placement.setAligning(true) }
+            .accessibilityHint("Turns off automatic correction so you can tap your original landmark again.")
+        Toggle("Landmark correction · Beta", isOn: Binding(
+            get: { placement.correctionEnabled }, set: placement.setCorrection))
+            .accessibilityIdentifier("placement.correction")
+        if placement.correctionEnabled {
+            guidance("Frame distant buildings with reflections blocked. Keep the phone near the starting spot.")
+            Text(placement.landmarkStatus).font(.caption.monospacedDigit())
         }
     }
 

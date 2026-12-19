@@ -23,7 +23,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private var cameraPass: CameraPass?
     private var opticalPass: OpticalPass?
     private let character = CharacterAnimation(seed: 14)
-    private var displayed: (selection: DisplayedCamera, time: TimeInterval)?
+    private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int)?
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
@@ -51,13 +51,16 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
               let view = surface,
               let orientation = orientation(of: view), let frame = session.currentFrame,
               case .normal = frame.camera.trackingState,
-              let displayed, (0...0.2).contains(CACurrentMediaTime() - displayed.time),
+              let displayed, displayed.registration == placement.landmarks.generation,
+              (0...0.2).contains(CACurrentMediaTime() - displayed.time),
               (0...0.2).contains(CACurrentMediaTime() - displayed.selection.camera.timestamp),
               let selection = displayed.selection.placement(
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
-        if placement.roof.editing {
+        if placement.aligning {
+            if placement.realign(selection) { invalidateDisplay() }
+        } else if placement.roof.editing {
             placement.markRoof(selection)
         } else if placement.spill.editing != nil {
             placement.markRecipient(selection)
@@ -101,8 +104,10 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             notice = current
         }
         placement.updateTracking(current.reason.status)
-        if showDiagnostics && now >= nextDiagnostic {
+        if (showDiagnostics || placement.correctionEnabled) && now >= nextDiagnostic {
             nextDiagnostic = now + 0.5
+            if placement.correctionEnabled { placement.landmarkStatus = placement.landmarks.status }
+            guard showDiagnostics else { return }
             let sample = health.lastFrame.map { String(format: "%.3f s · %.0f ms old", $0, (now - $0) * 1000) }
             diagnostics = current.reason.rawValue + " · " + (sample ?? "no frame")
         }
@@ -218,7 +223,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
               let commands = queue.makeCommandBuffer() else { return nil }
 
         let viewport = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-        let camera = CameraSnapshot(
+        var camera = CameraSnapshot(
             timestamp: frame.timestamp, viewport: viewport,
             view: frame.camera.viewMatrix(for: orientation),
             projection: frame.camera.projectionMatrix(for: orientation, viewportSize: viewport,
@@ -229,7 +234,15 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         var visible: SphereInstance?
         health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
         if health.reason == .normal && health.lastFrame == camera.timestamp {
-            if let sphere = placement.sphere {
+            if placement.correctionEnabled {
+                let pose = frame.camera.transform
+                let t = pose.columns.3
+                let sensor = LandmarkPose(rotation: simd_float3x3(simd_quatf(pose)),
+                                          position: SIMD3(t.x, t.y, t.z), intrinsics: frame.camera.intrinsics)
+                placement.landmarks.update(frame.capturedImage, pose: sensor, timestamp: camera.timestamp)
+                camera = placement.landmarks.corrected(camera)
+            }
+            if let sphere = placement.sphere, !placement.aligning {
                 character.update(timestampSeconds: camera.timestamp)
                 visible = sphere
             }
@@ -238,13 +251,14 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 #if !targetEnvironment(simulator)
                 let selection = DisplayedCamera(camera: camera, orientation: orientation, bounds: view.bounds)
                 // Submitted frames can be dropped, or still in flight when the user taps.
+                let registration = placement.landmarks.generation
                 drawable.addPresentedHandler { [weak self, generation = displayGeneration] drawable in
                     let time = drawable.presentedTime
                     guard time > 0 else { return }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.displayGeneration == generation,
                               time > (self.displayed?.time ?? -.infinity) else { return }
-                        self.displayed = (selection, time)
+                        self.displayed = (selection, time, registration)
                     }
                 }
                 #endif

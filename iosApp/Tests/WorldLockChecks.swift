@@ -37,6 +37,16 @@ struct WorldLockChecks {
         noisy.columns.0 *= 1.01
         precondition(!checkView(noisy))
 
+        let correction = simd_float3x3(simd_quatf(angle: 0.006, axis: SIMD3<Float>(0, 1, 0)))
+        let moved = snapshot(yaw: 0.006, roll: -0.3, translation: [0.30, -0.05, 0.2])
+        let revised = moved.corrected(by: correction)
+        let unbiased = snapshot(roll: -0.3, translation: [0.30, -0.05, 0.2])
+        precondition(simd_almost_equal_elements(revised.view, unbiased.view, 1e-5))
+        let revisedTap = DisplayedCamera(camera: revised, orientation: .landscapeLeft, bounds: bounds)
+            .placement(at: tap, orientation: .landscapeLeft, bounds: bounds, drawableSize: size, latestTimestamp: 1.03)!
+        let revisedPixel = revised.placementCamera!.projectSphere(placement: revisedTap)!
+        precondition(abs(revisedPixel.center.xPixels - 1176) < 0.01 && abs(revisedPixel.center.yPixels - 468) < 0.01)
+        precondition(simd_distance(moved.view.inverse.columns.3, revised.view.inverse.columns.3) < 1e-5)
         let controller = SkylinePlacement()
         var changes = 0
         let observation = controller.objectWillChange.sink { changes += 1 }
@@ -159,7 +169,24 @@ struct WorldLockChecks {
             silhouettePeak = max(silhouettePeak, error)
             precondition(peak <= 1 && error <= 1, "pose \(index), center \(peak), silhouette \(error)")
         }
+        precondition(!controller.correctionEnabled && !controller.acceptingMarks)
+        controller.setCorrection(true)
+        precondition(controller.correctionEnabled)
+        controller.setAligning(true)
+        precondition(controller.acceptingMarks && !controller.correctionEnabled)
+        controller.updateTracking(.limited)
+        precondition(!controller.aligning && !controller.realign(selection))
+        controller.updateTracking(.tracking)
+        controller.setAligning(true)
+        controller.setAligning(false)
+        precondition(controller.mode == .locked && controller.sphere == fixed && controller.roof.points == points)
+        controller.setAligning(true)
+        precondition(controller.realign(select(.zero)!))
+        precondition(!controller.aligning && !controller.acceptingMarks && !controller.canUndoRoofline)
+        precondition(controller.roof.points != points && controller.spill.facade != nil && controller.sphere != fixed)
+        controller.setCorrection(true)
         controller.reset()
+        precondition(!controller.correctionEnabled && !controller.aligning)
         precondition(controller.spill.facade == nil && controller.settings.spillStrength == 0.88)
         precondition(controller.roof.points.isEmpty && !controller.canUndoRoofline)
         precondition(controller.sphere == nil && controller.mode == .scanning)

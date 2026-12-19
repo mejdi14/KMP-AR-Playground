@@ -72,7 +72,7 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,RoofMask,TrackingHealth}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,RoofMask,TrackingHealth,LandmarkRegistration}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
@@ -156,3 +156,35 @@ The shared `NightSphereExperience.roofline` stores up to 32 ordered `RoofVertex`
 The GPU projects each segment with the world-down direction at infinity as its third vertex, then clips before perspective division. Four-sample coverage is resolved into a single-channel visibility texture. Hidden light is removed before bloom and the final pass gates the building, glow and spill together. Effects-off uses the same visibility with a depth prepass. There is no mask draw with fewer than two corners.
 
 Run the shared, world-lock and optical checks above. The optical command writes a synthetic stepped roof to `build/ios-baseline/t11.roof.bgra` when given the example prefix. To check Metal API validation, prefix its `xcrun simctl spawn` command with `SIMCTL_CHILD_MTL_DEBUG_LAYER=1`. The checks cover partial pixels, hidden shell and bloom, protected foreground pixels, tracking fade, viewport crossings, roll, aspect change, a 30 cm translation, two proxy ranges and the editing guide. On a phone, also check a steep downward view, stepped roofs, panning away and back and recovery after interruption against real edges.
+
+## Landmark alignment and optional drift correction
+
+For a visible offset, choose **Realign Landmark** while locked. The building disappears to expose the original tap target. Tap that landmark again or choose **Use Center**. Cancel keeps the existing calibration. Entering this mode turns automatic correction off. Keep the camera close to the original viewpoint. A single tap cannot recover an unknown translation across a room. Check the roofline and spill after each move.
+
+Shared `NightSphereExperience.calibration()` captures the placement, roofline and both light recipients. `SkylineCalibration.realigned(selection)` moves the original tap origin to the new eye, maps the original ray onto the selected ray using gravity to resolve roll, and reapplies the saved world-up elevation. It transforms every roof and spill origin and endpoint before returning a validated scene. A failed transform returns null. `NightSphereExperience.realign(selection)` applies it to a live lock and clears obsolete roof undo history. Use the same transform on saved data before showing a restored scene in a fresh session.
+
+**Landmark correction · Beta** starts off. Enable it after locking and framing a broad, stationary skyline with the phone near level. Block indoor reflections. The initial reference assumes correct alignment. The status shows the number of agreeing patches and the magnitude of the applied offset in milliradians. Zero matches holds the last accepted correction. Turn the switch off to discard all templates and return to unmodified tracking. Unlocking, resetting or recalibrating also clears them.
+
+The iOS tracker borrows one raw Y plane at most four times per second on a serial worker. It keeps only normalized patches in memory. It never uses the rendered building, saves camera images or queues AR frames. A gravity-aligned grid samples up to 24 areas near the horizon. Reprojecting each ray with the current sensor intrinsics and orientation compensates for pan and roll. Low contrast, clipping, indistinct correlation peaks and inconsistent movement reject patches. At least eight inliers spanning the grid and 60% of reference patches must agree. Two consistent measurements are required. The maximum yaw/pitch correction is 8 mrad total and 0.45 mrad per update. The current camera still responds every frame. All geometry and tap rays share the same corrected view.
+
+Tracking loss, rapid rotation or stale results interrupt updates. Beyond 45 cm from the reference eye the estimate is held because the model assumes distant scenery. Repeated patterns, nearby surfaces or reflections dominating the whole view can still cause errors. There is no object classifier. Use manual realignment if the scene swims, stays offset or offers too few reliable patches.
+
+Run the shared and world-lock checks above, plus the synthetic raw-frame check on macOS.
+
+```sh
+xcrun swiftc -O -module-cache-path build/ios-baseline/CameraCheckModuleCache \
+  iosApp/iosApp/{LandmarkRegistration,CameraSnapshot}.swift iosApp/Tests/LandmarkChecks.swift \
+  -o build/ios-baseline/landmark-checks
+build/ios-baseline/landmark-checks
+```
+
+The test first measures a known injected pose error, then compares the same trajectory with registration. It renders a deterministic textured plane at infinity at 960 × 540 and samples 4 Hz for 60 s. It injects a gradual 6 mrad yaw bias, sinusoidal pitch bias, hand rotation, exposure changes, a moving strip and four seconds out of view. Each corrected error uses the **previous** result. The return is the first visible frame after the pan. Of 225 visible samples, 224 supplied accepted matches after the initial reference.
+
+| Synthetic result, px at 1920 width | Median | 95th percentile | Return |
+| --- | ---: | ---: | ---: |
+| Injected error before correction | 5.56 | 7.91 | 8.96 |
+| Optional correction | 0.17 | 0.27 | 1.23 |
+
+Separate checks cover darkness, periodic texture, partial coverage, a reflection moving independently of the world, translation, dropped and stale work, reset and the rate limit. The world-lock suite checks the corrected view at a translated, rolled camera, displayed tap round trips and manual alignment cancellation.
+
+Real apartment performance remains unverified. On iPhone 15 Pro repeat the same 60 s handheld route with correction off and on, first with interior lights off and then on. Measure the offset from a fixed feature beside the rim in each visible frame relative to the starting offset. Include a 30 cm step, ordinary shake, a rapid pan away and immediate return. Record the median, 95th percentile, final drift, first return error, time without matches and any visible jumps. Multiply pixel distances by 1920 divided by the observed frame width. Repeat after interruption and with passing traffic. Keep private captures local and outside Git.

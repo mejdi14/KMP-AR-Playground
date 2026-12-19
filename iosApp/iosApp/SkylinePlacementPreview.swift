@@ -31,7 +31,7 @@ struct SkylinePlacementPreview: View {
                         Color(red: 0.06, green: 0.08, blue: 0.13)
                     ], startPoint: .top, endPoint: .bottom)
 
-                    if let parameters = placement.parameters {
+                    if let parameters = placement.parameters, !placement.aligning {
                         let pixelsPerMeter = min(width, height) / parameters.distanceMeters
                         let diameter = parameters.diameterMeters * pixelsPerMeter
                         Circle()
@@ -70,7 +70,7 @@ struct SkylinePlacementPreview: View {
     }
 
     private func place() {
-        placement.place(selection)
+        if placement.aligning { placement.realign(selection) } else { placement.place(selection) }
     }
 }
 
