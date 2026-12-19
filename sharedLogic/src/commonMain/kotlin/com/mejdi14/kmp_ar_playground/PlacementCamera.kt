@@ -25,8 +25,8 @@ class SphereProjection internal constructor(
 class PlacementCamera private constructor(
     private val origin: WorldPoint,
     private val rotation: Rotation,
-    private val width: Double,
-    private val height: Double,
+    internal val width: Double,
+    internal val height: Double,
     private val fx: Double,
     private val fy: Double,
     private val cx: Double,
