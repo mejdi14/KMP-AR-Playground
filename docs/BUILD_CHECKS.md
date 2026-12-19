@@ -276,3 +276,13 @@ The same Android host test and `python3 -B androidApp/Tests/replay.py` commands 
 - At up to 1920 × 1080 pixels with renderable RGBA16F the renderer uses four bloom levels and lens softness. Larger drawables use two-thirds shell resolution and three levels. Devices without renderable half floats also use compact rendering and store square-root encoded radiance in RGBA8, with less precision and up to four times reference white. The camera, 4× multisampled roof, guide overlays and spill stay at display resolution. The camera texture supplies display-encoded RGB. Only the virtual display feeds bloom.
 
 SwiftShader runs the exported production GLSL with a synthetic camera texture. Live external texture conversion, memory pressure, device-specific shader and framebuffer behavior, EGL recreation during interruptions, motion smoothness and sustained frame rates remain pending on ARCore hardware.
+
+### Android controls and local recovery
+
+Run the Android Gradle checks above. AndroidArHostTest covers support and permission decisions, rejected taps across rotation and timeout, editor changes, interrupted correction, fresh-world restore, replacement, partial writes, malformed data and deletion. The host tests simulate a fresh state holder and file, without launching an Activity or rendering Compose.
+
+On a supported phone, choose **Aim**, tap a recognizable landmark or use the center crosshair, adjust the sliders and **Lock**. Verify that tapping the view leaves the lock unchanged. **Unlock** edits the dimensions and elevation. **Cancel** restores the last lock. **Realign** hides the scene until you tap the *original* landmark, before elevation changes. **Clean view** exits by tap or Back. Under **Display**, check both styles, pause, restart, system animation removal and separate bloom and spill.
+
+Trace roof corners in order. **Previous** or **Next** selects one to move on the next tap, then tapping appends again. Set approximate range for parallax. Use **Façade** and **Pavement** to mark nearby surfaces and size their light patches. **Done** ends editing. The ARCore local reference is session-specific. There is no automatic landmark matching. **Preset** saves one private calibration with no images in the app’s no-backup directory. Restore requires a new tracked landmark tap. **Clear** resets the live world only. **Preset → Delete** removes the file.
+
+Pending device checks include TalkBack, large fonts, portrait and landscape layouts, permission changes in Settings, unsupported-device screens, background interruption, process death with a saved skyline, and actual tracking and alignment outdoors or through glass.

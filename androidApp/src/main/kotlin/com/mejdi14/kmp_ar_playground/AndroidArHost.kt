@@ -39,6 +39,13 @@ internal enum class ArEntryPhase {
     LIVE,
 }
 
+internal fun supportGate(renderer: Boolean, support: ArCoreApk.Availability?): ArEntryPhase? = when {
+    !renderer || support == ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE -> ArEntryPhase.UNSUPPORTED
+    support == null -> ArEntryPhase.CHECKING_SUPPORT
+    !support.isSupported -> ArEntryPhase.SUPPORT_CHECK_FAILED
+    else -> null
+}
+
 internal fun cameraPermissionPhase(
     granted: Boolean,
     showRationale: Boolean,
@@ -122,20 +129,9 @@ internal class AndroidArHost(
             phase = it
             return
         }
-        if (!supportsRenderer) {
-            phase = ArEntryPhase.UNSUPPORTED
-            return
-        }
-        val support = availability
-        if (support == null) {
-            checkAvailability()
-            return
-        }
-        if (!support.isSupported) {
-            phase = when (support) {
-                ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE -> ArEntryPhase.UNSUPPORTED
-                else -> ArEntryPhase.SUPPORT_CHECK_FAILED
-            }
+        supportGate(supportsRenderer, availability)?.let {
+            phase = it
+            if (it == ArEntryPhase.CHECKING_SUPPORT) checkAvailability()
             return
         }
         if (!launchRequested) {

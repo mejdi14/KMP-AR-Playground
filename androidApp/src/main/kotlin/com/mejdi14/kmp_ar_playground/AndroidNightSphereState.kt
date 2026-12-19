@@ -19,6 +19,8 @@ internal data class AndroidExperienceSnapshot(
     val roofGuide: Boolean,
     val selected: Int,
     val spillGuide: SpillSurface?,
+    val aligning: Boolean,
+    val tapFailed: Boolean,
 )
 
 internal class SubmittedCamera(
@@ -40,6 +42,9 @@ internal class AndroidNightSphereState {
         private set
     private var submitted: SubmittedCamera? = null
     private var aimPoint: AndroidAimPoint? = null
+    private var aligning = false
+    private var restoring: SkylinePreset? = null
+    private var tapFailed = false
     private var paused = false
     private var playbackRevision = 0L
     private var systemReducedMotion = false
@@ -51,21 +56,42 @@ internal class AndroidNightSphereState {
 
     fun <T> update(action: NightSphereExperience.() -> T): T = synchronized(lock) {
         val result = experience.action()
-        if (experience.tracking != TrackingStatus.TRACKING) submitted = null
-        if (experience.mode != InteractionMode.AIMING) aimPoint = null
+        if (experience.tracking != TrackingStatus.TRACKING) {
+            submitted = null
+            if (aligning) endAlignment()
+        }
+        if (experience.mode != InteractionMode.LOCKED) {
+            roofGuide = false
+            selected = -1
+            spillGuide = null
+        }
+        val previous = mutableSnapshot.value
+        if (previous.mode != experience.mode || previous.roofline !== experience.roofline ||
+            previous.facade !== experience.recipient(SpillSurface.FACADE) ||
+            previous.pavement !== experience.recipient(SpillSurface.PAVEMENT)
+        ) {
+            aimPoint = null
+            tapFailed = false
+        }
         publish()
         result
     }
 
     fun setPaused(value: Boolean) = synchronized(lock) {
+        if (experience.mode != InteractionMode.LOCKED || aligning) return@synchronized
         paused = value
         publish()
     }
 
     fun restart() = synchronized(lock) {
+        if (experience.mode != InteractionMode.LOCKED || aligning) return@synchronized
+        restartPlayback()
+        publish()
+    }
+
+    private fun restartPlayback() {
         paused = false
         playbackRevision++
-        publish()
     }
 
     fun reduceMotion(value: Boolean) = synchronized(lock) {
@@ -74,24 +100,60 @@ internal class AndroidNightSphereState {
     }
 
     fun guides(roof: Boolean = false, selected: Int = -1, spill: SpillSurface? = null) = synchronized(lock) {
+        if (experience.mode != InteractionMode.LOCKED || aligning) return@synchronized
+        aimPoint = null
+        tapFailed = false
         roofGuide = roof
         this.selected = selected
         spillGuide = spill
         publish()
     }
 
+    // A restore into an empty world borrows AIMING. A live correction keeps the old
+    // lock intact until every transformed vertex validates, so cancel is lossless.
+    fun align(preset: SkylinePreset? = null) = synchronized(lock) {
+        if (aligning || roofGuide || spillGuide != null) return@synchronized false
+        if (experience.mode != InteractionMode.LOCKED && (preset == null || !experience.beginAiming())) {
+            return@synchronized false
+        }
+        aimPoint = null
+        tapFailed = false
+        aligning = true
+        restoring = preset
+        publish()
+        true
+    }
+
+    private fun endAlignment() {
+        aligning = false
+        restoring = null
+        aimPoint = null
+        tapFailed = false
+        if (experience.placement == null) experience.cancel()
+    }
+
+    fun cancelEdit() = update {
+        if (aligning) endAlignment() else cancel()
+    }
+
     fun submit(world: Long, frame: SubmittedCamera?) = synchronized(lock) {
-        if (this.world == world) submitted = frame
+        if (this.world != world) return@synchronized
+        submitted = frame
         if (frame == null) aimPoint = null
     }
 
     fun aimAt(x: Float, y: Float, viewport: ArViewport, now: Long) = synchronized(lock) {
-        val frame = submitted ?: return@synchronized
-        if (experience.mode == InteractionMode.AIMING && x in 0f..1f && y in 0f..1f &&
-            frame.matches(viewport, now)
-        ) {
-            aimPoint = AndroidAimPoint(x, y, frame)
+        if (experience.tracking != TrackingStatus.TRACKING ||
+            !(experience.mode == InteractionMode.AIMING || aligning || roofGuide || spillGuide != null)
+        ) return@synchronized
+        val frame = submitted
+        if (frame == null || !frame.matches(viewport, now) || x !in 0f..1f || y !in 0f..1f) {
+            aimPoint = null
+            tapFailed = true
+            publish()
+            return@synchronized
         }
+        aimPoint = AndroidAimPoint(x, y, frame)
     }
 
     /** Require continued tracking, but use the latest submitted camera at tap time. */
@@ -100,13 +162,37 @@ internal class AndroidNightSphereState {
         experience.updateTracking(TrackingStatus.TRACKING)
         val point = aimPoint
         aimPoint = null
-        if (point != null && experience.mode == InteractionMode.AIMING && point.frame.matches(viewport, now)) {
-            point.frame.camera.place(
+        if (point != null) {
+            val selection = if (point.frame.matches(viewport, now)) point.frame.camera.place(
                 point.x.toDouble() * viewport.width, point.y.toDouble() * viewport.height, PlacementParameters.DEFAULT,
-            )?.let(experience::place)
+            ) else null
+            tapFailed = selection == null || !applyTap(selection)
         }
         publish()
         mutableSnapshot.value
+    }
+
+    private fun applyTap(selection: SpherePlacement): Boolean {
+        val preset = restoring
+        val surface = spillGuide
+        return when {
+            aligning -> {
+                if (preset != null) {
+                    if (!experience.restorePreset(preset, selection)) return false
+                    restartPlayback()
+                } else if (!experience.realign(selection)) return false
+                endAlignment()
+                true
+            }
+            roofGuide -> {
+                val line = experience.roofline
+                val next = line.marked(if (selected < 0) line.count else selected, selection) ?: return false
+                selected = -1
+                experience.setRoofline(next)
+            }
+            surface != null -> experience.markRecipient(surface, selection)
+            else -> experience.place(selection)
+        }
     }
 
     fun resetWorld() = update {
@@ -129,7 +215,8 @@ internal class AndroidNightSphereState {
             previous.pavement !== experience.recipient(SpillSurface.PAVEMENT) ||
             previous.paused != paused || previous.playbackRevision != playbackRevision ||
             previous.systemReducedMotion != systemReducedMotion || previous.roofGuide != roofGuide ||
-            previous.selected != selected || previous.spillGuide != spillGuide
+            previous.selected != selected || previous.spillGuide != spillGuide ||
+            previous.aligning != aligning || previous.tapFailed != tapFailed
         ) {
             mutableSnapshot.value = experience.snapshot()
         }
@@ -139,6 +226,6 @@ internal class AndroidNightSphereState {
         AndroidExperienceSnapshot(
             mode, tracking, placement, style, settings, roofline, recipient(SpillSurface.FACADE),
             recipient(SpillSurface.PAVEMENT), canUndoRoofline, paused, playbackRevision,
-            systemReducedMotion, roofGuide, selected, spillGuide,
+            systemReducedMotion, roofGuide, selected, spillGuide, aligning, tapFailed,
         )
 }

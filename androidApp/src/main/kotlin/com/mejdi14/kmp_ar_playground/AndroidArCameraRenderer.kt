@@ -77,7 +77,8 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
         val calibration = skyline.calibrate(pose, anchor.pose, viewport) ?: return lose(gl, TrackingStatus.LIMITED)
         val snapshot = state.trackedFrame(world, viewport, now) ?: return
         val visibility = clock.visibility(true)
-        if (snapshot.placement == null) {
+        if (snapshot.placement == null || snapshot.aligning) {
+            skyline.animation.pause()
             gl.background()
         } else {
             skyline.prepare(snapshot, frame.timestamp / 1e9, visibility)

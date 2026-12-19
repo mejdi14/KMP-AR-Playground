@@ -1,5 +1,6 @@
 package com.mejdi14.kmp_ar_playground
 
+import com.google.ar.core.ArCoreApk.Availability
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -7,6 +8,15 @@ import kotlin.test.assertTrue
 import kotlin.test.assertNull
 
 class AndroidArHostTest {
+    @Test
+    fun unsupportedHardwareAndServiceErrorsStayOutsideCamera() {
+        assertEquals(ArEntryPhase.UNSUPPORTED, supportGate(false, Availability.SUPPORTED_INSTALLED))
+        assertEquals(ArEntryPhase.UNSUPPORTED, supportGate(true, Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE))
+        assertEquals(ArEntryPhase.SUPPORT_CHECK_FAILED, supportGate(true, Availability.UNKNOWN_ERROR))
+        assertEquals(ArEntryPhase.CHECKING_SUPPORT, supportGate(true, null))
+        assertNull(supportGate(true, Availability.SUPPORTED_NOT_INSTALLED))
+    }
+
     @Test
     fun firstLaunchExplainsCameraBeforePermissionPrompt() {
         assertEquals(ArEntryPhase.CAMERA_PERMISSION, cameraPermissionPhase(false, false, false))
@@ -86,5 +96,102 @@ class AndroidArHostTest {
         state.aimAt(0.5f, 0.5f, viewport, 5L)
         state.submit(0, null)
         assertNull(state.trackedFrame(0, viewport, 6L)!!.placement)
+    }
+
+    private fun locked() = aiming().apply {
+        trackedFrame(world, viewport, 3L)
+        update { lock() }
+    }
+
+    private fun AndroidNightSphereState.tap(x: Float = 0.5f): AndroidExperienceSnapshot {
+        aimAt(x, 0.5f, viewport, 4L)
+        return trackedFrame(world, viewport, 5L)!!
+    }
+
+    @Test
+    fun editorTapsNeedCurrentFrameAndMatchingTool() {
+        val state = locked()
+        val placement = state.snapshot.value.placement
+        state.guides(roof = true)
+        state.aimAt(0.1f, 0.5f, viewport, 4L)
+        assertEquals(0, state.trackedFrame(0, viewport.copy(rotation = 2), 5L)!!.roofline.count)
+        assertEquals(1, state.tap(0.2f).roofline.count)
+        val before = state.tap(0.8f).roofline
+        state.guides(roof = true, selected = 0)
+        val moved = state.tap(0.4f).roofline
+        assertEquals(-1, state.snapshot.value.selected)
+        assertEquals(2, moved.count)
+        assertTrue(moved.vertex(0)!!.position != before.vertex(0)!!.position)
+        assertTrue(state.update { undoRoofline() })
+        assertEquals(before, state.snapshot.value.roofline)
+        state.aimAt(0.1f, 0.5f, viewport, 4L)
+        state.guides(spill = SpillSurface.FACADE)
+        assertNull(state.trackedFrame(0, viewport, 5L)!!.facade)
+        assertNotNull(state.tap().facade)
+        state.guides(spill = SpillSurface.PAVEMENT)
+        assertNotNull(state.tap().pavement)
+        state.guides()
+        assertEquals(placement, state.tap(0.8f).placement)
+    }
+
+    @Test
+    fun correctionCancelInterruptionAndWorldResetInvalidateSelection() {
+        val state = locked()
+        val original = state.snapshot.value.placement
+        assertTrue(state.align())
+        state.aimAt(0.8f, 0.5f, viewport, 4L)
+        state.cancelEdit()
+        assertEquals(original, state.tap(0.1f).placement)
+        assertTrue(state.align())
+        state.aimAt(0.8f, 0.5f, viewport, 4L)
+        state.update { updateTracking(TrackingStatus.INTERRUPTED) }
+        assertTrue(!state.snapshot.value.aligning)
+        assertEquals(original, state.trackedFrame(0, viewport, 6L)!!.placement)
+        state.submit(0, submitted())
+        assertTrue(state.align())
+        assertTrue(original != state.tap(0.7f).placement)
+        assertTrue(state.align())
+        state.resetWorld()
+        assertTrue(!state.snapshot.value.aligning)
+        assertNull(state.snapshot.value.placement)
+    }
+
+    @Test
+    fun recreatedWorldNeedsNewTrackedLandmarkEvenWithValidFile() {
+        val directory = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = AndroidPreset(directory)
+            assertTrue(!store.read().exists)
+            val previous = locked()
+            store.save(previous.update { capturePreset()!! })
+            previous.update { style = NightSphereStyle.LIGHT_SHOW }
+            store.save(previous.update { capturePreset()!! })
+            directory.resolve("skyline.tmp").writeText("interrupted")
+            val preset = AndroidPreset(directory).read().preset!!
+            val fresh = AndroidNightSphereState()
+            assertTrue(!fresh.align(preset))
+            fresh.trackedFrame(0, viewport, 1L)
+            assertTrue(fresh.align(preset))
+            fresh.update { updateTracking(TrackingStatus.LIMITED) }
+            assertEquals(InteractionMode.SCANNING, fresh.snapshot.value.mode)
+            fresh.trackedFrame(0, viewport, 2L)
+            assertTrue(fresh.align(preset))
+            fresh.submit(0, submitted(2.0))
+            fresh.aimAt(0.5f, 0.5f, viewport, 3L)
+            assertNull(fresh.trackedFrame(0, viewport, FRAME_TIMEOUT_NS + 2)!!.placement)
+            assertTrue(fresh.snapshot.value.aligning)
+            fresh.submit(0, submitted(2.0))
+            val restored = fresh.tap()
+            assertEquals(InteractionMode.LOCKED, restored.mode)
+            assertEquals(2.0, restored.placement!!.origin.xMeters)
+            assertEquals(NightSphereStyle.LIGHT_SHOW, restored.style)
+            assertTrue(!restored.aligning && !restored.paused)
+            directory.resolve("skyline.json").writeText("bad")
+            assertEquals(SavedScene(true, null), store.read())
+            store.delete()
+            assertTrue(!store.read().exists)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 }
