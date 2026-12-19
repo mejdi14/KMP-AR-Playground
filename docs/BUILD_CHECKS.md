@@ -85,6 +85,8 @@ The check runs the Swift tap conversion, the shared placement flow including the
 
 The same command saves `first-frame.above.bgra`, `first-frame.below.bgra` and `first-frame.blackout.bgra` beside the initial frame. Inspect the continuous curved gradient, top edge of the projecting lip and closed underside. The check samples the blue crown, cyan edge and recessed facade, verifies opaque blackout coverage and tests uniform half-opacity during recovery from three elevations.
 
+On the iOS 26.5 simulator with Metal validation enabled, the ten-pose replay measured a maximum center error of 0.002 px and maximum unfiltered silhouette error of 0.565 px (both rounded up). The return matched the initial frame byte for byte. The optical check reduced the number of clipped blue samples from 1,226 to zero and retained 67 green levels across the upper gradient. The high and balanced tiers now soften the inner edge of the spherical silhouette using the viewing ray's distance to the center. Across row 346, columns 960–982 with bloom disabled, the largest adjacent blue-channel step fell from 200 to 32 on the 0–255 scale. This is a deterministic rendering check. Live registration and frame pacing are separate device tests.
+
 The shell uses local +Z toward the placement origin on the horizontal plane, +Y up and +X toward the original viewer's right. Its construction-time cut defaults to −0.46 radii and accepts −0.8 through −0.25. The base extends 0.095 radii below the cut. In `SpherePass.encode`, `SphereDisplay.emission` controls the light independently of tracking visibility. The default unfiltered draw uses one indexed mesh. Partial tracking fades add a depth-only draw so overlapping surfaces blend once.
 
 ## Blue character checks

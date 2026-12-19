@@ -245,7 +245,14 @@ static float4 shadeLinear(SphereVertex in, constant SphereUniforms &u, constant 
     // The authored palette is extended sRGB. Preserve values above white.
     float3 c = max(shadeBuilding(in, u, seeds).rgb, 0.0);
     float3 linear = select(powr((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
-    return float4(linear, 1);
+    if (in.base > 0.5) return float4(linear, 1);
+    // The squared distance from the local origin to this viewing ray is
+    // one at the tangent. Soften the inner pixel only, before glow and
+    // roof masking. This leaves the cut, plinth and outside camera intact.
+    float3 offset = cross(in.local, normalize(u.viewer.xyz - in.local));
+    float inside = 1 - dot(offset, offset);
+    float coverage = smoothstep(0.0, max(1e-6, fwidth(inside)), inside);
+    return float4(linear, 1) * coverage;
 }
 
 fragment float4 sphereLinear(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],

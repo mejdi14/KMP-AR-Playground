@@ -102,9 +102,20 @@ struct OpticalChecks {
             if lit[i] & 255 == 255 { clipped += 1 }
             if raw[i] & 255 == 255 { rawClipped += 1 }
             if (lit[i] >> 16) & 255 > 230 { whites += 1 }
-            precondition(dark[i] & 255 < 45)
+            if dark[i] & 255 >= 45 {
+                // Only a partially covered tangent can show the bright wall
+                // through a blackout. Interior pixels stay opaque.
+                let radius = 1200 * 80 / sqrt(500.0 * 500 - 80 * 80)
+                let distance = hypot(Double(x) + 0.5 - 960, Double(y) + 0.5 - 540)
+                precondition(abs(distance - radius) < 1.5 && dark[i] & 255 <= camera[i] & 255)
+            }
         }
         precondition(covered > 85000 && clipped < rawClipped && clipped == 0 && whites > 2500)
+        // A shallow tangent must resolve into a ramp rather than one abrupt step.
+        let edge = (960...982).map { Int(noGlow[346 * width + $0] & 255) }
+        let jump = zip(edge, edge.dropFirst()).map { abs($1 - $0) }.max()!
+        precondition(edge.first! > 190 && edge.last! < 20 && jump <= 50)
+        print("Crown tangent passed. Largest adjacent blue change \(jump) codes.")
         let crown = 370 * width + 960, rim = 635 * width + 960
         precondition(lit[crown] & 255 > 190 && (lit[crown] >> 8) & 255 < 130)
         precondition((lit[rim] >> 8) & 255 > 190)

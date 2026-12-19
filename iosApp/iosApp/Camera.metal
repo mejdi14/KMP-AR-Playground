@@ -100,15 +100,13 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     const float2 uv = in.position.xy * texel;
     const float visibility = hasRoof ? roof.read(uint2(in.position.xy)).r : 1;
     if (visibility == 0) return float4(rgb, 1);
-    // Restore straight radiance for tone mapping. Apply the fractional roof
-    // coverage to the complete effect exactly once, including spill and glow.
-    float4 shell = building.read(uint2(in.position.xy)) / visibility;
+    float4 shell = building.read(uint2(in.position.xy));
     float3 glow = float3(0);
     if (optics.x > 0) {
         glow = mix(tight.sample(s, uv).rgb, wide.sample(s, uv).rgb, 0.46) * (0.18 * optics.x);
     }
     float2 response = 0;
-    if (spill.tint.w > 0 && shell.a < 1) {
+    if (spill.tint.w > 0 && shell.a == 0) {
         float3 ndc = float3(uv * float2(2, -2) + float2(-1, 1), 1);
         response = max(patchResponse(ndc, spill.facade), patchResponse(ndc, spill.pavement));
         // Exclude deep shadows and luminous windows, including saturated signs.
@@ -118,6 +116,10 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(rgb, 1);
 
     if (shell.a > 0) {
+        // Recover straight radiance and separate the silhouette from fractional
+        // roof coverage. The roof gates the entire effect once at the end.
+        shell.rgb /= shell.a;
+        shell.a = saturate(shell.a / visibility);
         // Normalize the kernel by coverage. Keep the opaque building edge
         // independent of brightness, including during blackout.
         if (optics.w > 0) {
