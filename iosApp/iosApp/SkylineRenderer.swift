@@ -7,11 +7,15 @@ import MetalKit
 final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessionDelegate, MTKViewDelegate {
     enum Issue { case interrupted, failed }
     @Published private(set) var issue: Issue?
+    let placement = SkylinePlacement()
 
     private let session = ARSession()
     private var activity = CameraActivity()
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
+    private var spherePass: SpherePass?
+    private var displayed: (selection: DisplayedCamera, time: TimeInterval)?
+    private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
     private var lastTimestamp = -Double.infinity
@@ -19,8 +23,36 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     func attach(to view: MTKView) {
         surface = view
         view.delegate = self
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
         session.delegateQueue = .main
         session.delegate = self
+    }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        guard let view = surface, gesture.view === view else { return }
+        place(at: gesture.location(in: view))
+    }
+
+    func placeAtCenter() {
+        guard let bounds = surface?.bounds else { return }
+        place(at: CGPoint(x: bounds.midX, y: bounds.midY))
+    }
+
+    private func place(at point: CGPoint) {
+        guard activity.rendering, placement.mode == .aiming, let view = surface,
+              let orientation = orientation(of: view), let frame = session.currentFrame,
+              case .normal = frame.camera.trackingState,
+              let displayed, (0...0.2).contains(CACurrentMediaTime() - displayed.time),
+              let selection = displayed.selection.placement(
+                at: point, orientation: orientation, bounds: view.bounds,
+                drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
+              ) else { return }
+        if placement.place(selection) { invalidateDisplay() }
+    }
+
+    private func invalidateDisplay() {
+        displayed = nil
+        displayGeneration &+= 1
     }
 
     func setActive(_ active: Bool) {
@@ -38,21 +70,27 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private func apply(_ action: CameraActivity.Action) {
         switch action {
         case .run:
+            invalidateDisplay()
+            placement.updateTracking(.initializing)
             if cameraPass == nil {
                 guard let device = surface?.device, let queue = device.makeCommandQueue(),
                       let library = device.makeDefaultLibrary(),
-                      let pass = try? CameraPass(device: device, library: library) else {
+                      let pass = try? CameraPass(device: device, library: library),
+                      let sphere = try? SpherePass(device: device, library: library) else {
                     fail()
                     return
                 }
                 self.queue = queue
                 cameraPass = pass
+                spherePass = sphere
             }
             let configuration = ARWorldTrackingConfiguration()
             configuration.worldAlignment = .gravity
             lastTimestamp = session.currentFrame?.timestamp ?? -Double.infinity
             session.run(configuration)
         case .pause:
+            invalidateDisplay()
+            placement.updateTracking(.interrupted)
             session.pause()
         case .none:
             break
@@ -61,8 +99,11 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func fail() {
+        invalidateDisplay()
+        placement.reset()
         issue = .failed
         apply(activity.setRequested(false))
+        placement.updateTracking(.unavailable)
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
@@ -73,6 +114,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     func sessionWasInterrupted(_ session: ARSession) {
         activity.interrupt()
         if activity.interrupted {
+            invalidateDisplay()
+            placement.updateTracking(.interrupted)
             surface?.isPaused = true
             issue = .interrupted
         }
@@ -90,11 +133,13 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
 
     func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        invalidateDisplay()
+    }
 
-    func draw(in view: MTKView) {
-        guard activity.rendering, let scene = view.window?.windowScene,
-              scene.activationState == .foregroundActive else { return }
+    private func orientation(of view: MTKView) -> UIInterfaceOrientation? {
+        guard let scene = view.window?.windowScene,
+              scene.activationState == .foregroundActive else { return nil }
 
         let orientation: UIInterfaceOrientation
         if #available(iOS 26, *) {
@@ -102,12 +147,17 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         } else {
             orientation = scene.interfaceOrientation
         }
-        guard orientation != .unknown else { return }
+        return orientation == .unknown ? nil : orientation
+    }
+
+    func draw(in view: MTKView) {
+        guard activity.rendering, let orientation = orientation(of: view) else { return }
         frames.submit { encode(in: view, orientation: orientation) }
     }
 
     private func encode(in view: MTKView, orientation: UIInterfaceOrientation) -> MTLCommandBuffer? {
-        guard let cameraPass, let queue, let frame = session.currentFrame, frame.timestamp > lastTimestamp,
+        guard let cameraPass, let spherePass, let queue,
+              let frame = session.currentFrame, frame.timestamp > lastTimestamp,
               let descriptor = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
@@ -128,6 +178,30 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             encoder.endEncoding()
             fail()
             return nil
+        }
+        if case .normal = frame.camera.trackingState, camera.hasRigidView {
+            placement.updateTracking(.tracking)
+            if let sphere = placement.sphere {
+                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder)
+            } else {
+                // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
+                #if !targetEnvironment(simulator)
+                let selection = DisplayedCamera(camera: camera, orientation: orientation, bounds: view.bounds)
+                // Submitted frames can be dropped, or still in flight when the user taps.
+                drawable.addPresentedHandler { [weak self, generation = displayGeneration] drawable in
+                    let time = drawable.presentedTime
+                    guard time > 0 else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.displayGeneration == generation,
+                              time > (self.displayed?.time ?? -.infinity) else { return }
+                        self.displayed = (selection, time)
+                    }
+                }
+                #endif
+            }
+        } else {
+            invalidateDisplay()
+            placement.updateTracking(.limited)
         }
         encoder.endEncoding()
         commands.present(drawable)

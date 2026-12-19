@@ -61,3 +61,21 @@ build/ios-baseline/camera-pipeline-checks
 The check creates an in-memory 1920 × 1440 two-plane pixel buffer, uses the production Core Video texture bridge and Metal shader, and tests four orientations with a center crop to 16:9 or 9:16. It checks 512 projected colors, a subpixel sensor round trip, lifecycle transitions, and the two-frame GPU limit. The transforms are synthetic. On a device, compare projected landmarks against the camera image through rotation and check interruptions and permission changes.
 
 The camera pass expects [ARKit full-range YCbCr](https://developer.apple.com/documentation/arkit/arframe/capturedimage) and writes display-encoded RGB into a BGRA8Unorm drawable. Geometry should use the same `CameraSnapshot` and depth attachment. To check compilation for device hardware, repeat the unsigned Xcode command with `-destination 'generic/platform=iOS'`.
+
+## iOS world-lock check
+
+On Apple silicon, build the iOS simulator app above, boot one iOS simulator, and run from the repository root.
+
+```sh
+mkdir -p build/ios-baseline
+xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
+  -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SpherePass}.swift \
+  iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
+xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
+  "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
+```
+
+The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, Kotlin placement and edit flow, and Metal pass. It compares projected world centers and analytic tangent bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.

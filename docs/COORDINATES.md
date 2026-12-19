@@ -43,3 +43,9 @@ For camera-space (X, Y, Z), depth d = −Z. `project(point:)` returns `(cx + fx 
 For this distant scene, 0.5 m near and 3000 m far leave room for the default and maximum placements at the tap origin (2000 m range + 250 m elevation + 250 m radius), with additional room for normal handheld motion and a base. Keep near as large as practical for depth precision. Recheck far against current depth plus radius and base extent if travel increases.
 
 The common tests use independent full-HD pixel fixtures and a 0.30 m right step at 500 m, which moves the sightline left by about 0.03438°. These are synthetic checks only. Camera registration and physical tracking drift require separate measurements.
+
+### Live iOS selection
+
+On iPhone, the drawable's presentation callback records a value-only snapshot, orientation and view bounds for aiming. Accept a tap only while tracking is normal, the geometry still matches and the presentation and camera timestamps are each within 200 ms of their respective current times. A pause, interruption, tracking loss or resize invalidates pending selections. The tap commits one shared placement. Every subsequent draw uses that same world transform with the current frame's view and projection.
+
+Observe `renderer.placement` directly for control updates. Normal tracking enters aiming. A tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
