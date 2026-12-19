@@ -3,18 +3,60 @@ using namespace metal;
 
 struct SphereVertex {
     float4 position [[position]];
-    float3 normal;
+    float3 local;
+    float base [[flat]];
+};
+
+struct SphereUniforms {
+    float4 viewer; // object-space eye position and tracking visibility
+    float4 material; // attenuated emission, cut height, plinth height, reserved
 };
 
 vertex SphereVertex sphereVertex(uint index [[vertex_id]],
-                                const device float3 *vertices [[buffer(0)]],
+                                const device float4 *vertices [[buffer(0)]],
                                 constant float4x4 &clip [[buffer(1)]]) {
-    const float3 point = vertices[index];
-    return { clip * float4(point, 1), point };
+    const float4 point = vertices[index];
+    return { clip * float4(point.xyz, 1), point.xyz, point.w };
 }
 
-fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant float &visibility [[buffer(0)]]) {
-    const float3 light = normalize(float3(-0.4, 0.8, 0.5));
-    const float value = 0.25 + 0.55 * saturate(dot(normalize(in.normal), light));
-    return float4(float3(value), visibility);
+// Directions in the original placement basis. No azimuth unwrap or UV pole.
+static float3 displayColor(float3 n, float cut) {
+    const float height = saturate((n.y - cut) / (1 - cut));
+    const float3 crown = float3(0.008, 0.145, 1.0);
+    const float3 waist = float3(0.015, 0.62, 1.0);
+    const float3 edge = float3(0.56, 1.0, 1.0);
+    const float3 blue = mix(waist, crown, smoothstep(0.28, 1.0, height));
+    const float3 gradient = mix(blue, edge, powr(1 - saturate(height * 2.45), 1.65));
+    const float sheen = powr(saturate(dot(n, normalize(float3(-0.25, 0.68, 0.70)))), 14.0);
+    return gradient + float3(0.082, 0.185, 0.035) * sheen;
+}
+
+static float3 plinthColor(float3 p, float3 material) {
+    const float down = (material.y - p.y) / material.z;
+    if (down > 0.9999) return float3(0.018, 0.024, 0.035);
+    // Fade dark mullions before they become subpixel. Derivatives of the radial
+    // direction stay continuous at the back meridian where the angle wraps.
+    const float2 radial = normalize(p.xz);
+    const float angle = atan2(radial.x, radial.y);
+    const float cycles = 96.0 * length(fwidth(radial)) / (2 * M_PI_F);
+    const float ribs = smoothstep(0.66, 0.97, cos(angle * 96)) * (1 - smoothstep(0.18, 0.5, cycles));
+    const float rim = 1 - smoothstep(0.03, 0.25, down);
+    const float glass = smoothstep(0.28, 0.4, down) * (1 - smoothstep(0.76, 0.86, down));
+    const float3 metal = float3(0.036, 0.045, 0.065) + 0.042 * rim;
+    const float3 bounce = float3(0.042, 0.145, 0.20) * (rim + 0.38 * glass * (1 - ribs));
+    return metal + bounce * material.x;
+}
+
+fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+    if (in.base > 0.5) return float4(plinthColor(in.local, u.material.xyz), u.viewer.w);
+
+    const float3 n = normalize(in.local);
+    const float3 eye = normalize(u.viewer.xyz - in.local);
+    const float incidence = saturate(dot(n, eye));
+    const float3 housing = float3(0.018, 0.022, 0.035) + float3(0.034, 0.039, 0.05)
+        * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
+    const float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
+    const float3 lit = displayColor(n, u.material.y) * falloff;
+    // The camera pass currently writes display-encoded RGB into BGRA8Unorm.
+    return float4(mix(housing, lit, u.material.x), u.viewer.w);
 }

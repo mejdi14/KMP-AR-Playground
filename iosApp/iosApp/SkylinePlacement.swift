@@ -116,8 +116,10 @@ final class SkylinePlacement: ObservableObject {
     private func refresh() {
         sphere = experience.placement.map {
             let c = $0.center
+            let origin = $0.origin
             return SphereInstance(center: [Float(c.xMeters), Float(c.yMeters), Float(c.zMeters)],
-                                  radius: Float($0.parameters.diameterMeters * 0.5))
+                                  radius: Float($0.parameters.diameterMeters * 0.5),
+                                  origin: [Float(origin.xMeters), Float(origin.yMeters), Float(origin.zMeters)])
         }
     }
 }

@@ -68,6 +68,7 @@ struct WorldLockChecks {
         precondition(PlacementAdjustment.elevation.updating(elevation, to: .infinity) == nil)
         let expected = home + (fixed.center - home) * 1.25 + SIMD3(0, -12, 0)
         precondition(simd_distance(expected, controller.sphere!.center) < 0.001 && controller.sphere!.radius == 102.5)
+        precondition(simd_distance(fixed.front, controller.sphere!.front) < 1e-6)
         controller.cancel()
         precondition(controller.mode == .locked && controller.sphere == fixed)
         controller.updateTracking(.limited)
@@ -82,8 +83,7 @@ struct WorldLockChecks {
         let pass = try SpherePass(device: device, library: library)
         let hidden = render(pass, queue, start, fixed, visibility: 0)
         precondition(hidden.allSatisfy { $0 == 0 })
-        let fading = render(pass, queue, start, fixed, visibility: 0.5)
-        precondition((127...128).contains(fading[468 * 1920 + 1176] >> 24))
+        try checkShell(pass, queue, fixed)
         var peak: Float = 0
         var silhouettePeak = 0.0
         let sequence = [
@@ -123,6 +123,47 @@ struct WorldLockChecks {
         controller.updateTracking(.tracking)
         precondition(controller.mode == .aiming && controller.place(selection))
         print("World lock passed. \(sequence.count) poses, max center error \(peak) px, silhouette \(silhouettePeak) px.")
+    }
+
+    private static func checkShell(_ pass: SpherePass, _ queue: MTLCommandQueue,
+                                   _ fixed: SphereInstance) throws {
+        let expected = simd_normalize(SIMD3(home.x - fixed.center.x, 0, home.z - fixed.center.z))
+        precondition(simd_distance(expected, fixed.front) < 1e-6)
+        let camera = snapshot()
+        let c = camera.view.inverse * SIMD4<Float>(0, 0, -500, 1)
+        let centered = SphereInstance(center: [c.x, c.y, c.z], radius: 80, origin: home)
+        let lit = render(pass, queue, camera, centered)
+        let dark = render(pass, queue, camera, centered, display: SphereDisplay(emission: 0))
+        // Front meridian on a 500 m axis. The cut projects at y=627 and the foot at y=648.
+        let upper = lit[365 * 1920 + 940]
+        let cyan = lit[620 * 1920 + 940]
+        let base = lit[638 * 1920 + 940]
+        precondition(upper & 255 > 170 && (upper >> 8) & 255 < 145)
+        precondition(cyan & 255 > 190 && (cyan >> 8) & 255 > 195)
+        precondition(base >> 24 == 255 && base & 255 < 95 && lit[652 * 1920 + 940] == 0)
+        for i in lit.indices {
+            precondition(lit[i] >> 24 == dark[i] >> 24)
+            precondition(dark[i] & 255 < 45 && (dark[i] >> 8) & 255 < 45 && (dark[i] >> 16) & 255 < 45)
+        }
+        let above = snapshot(translation: [0, 100, 0])
+        let below = snapshot(translation: [0, -100, 0])
+        for pose in [camera, above, below] {
+            let pixels = render(pass, queue, pose, centered, visibility: 0.5)
+            precondition(pixels.contains { $0 != 0 })
+            precondition(pixels.allSatisfy { $0 == 0 || (127...128).contains($0 >> 24) })
+        }
+        let underside = render(pass, queue, below, centered)
+        precondition(underside[390 * 1920 + 940] >> 24 == 255 && underside[390 * 1920 + 940] & 255 < 20)
+        if CommandLine.arguments.count > 2 {
+            let root = URL(fileURLWithPath: CommandLine.arguments[2]).deletingPathExtension()
+            for (name, pixels) in [("blackout", dark), ("above", render(pass, queue, above, centered)),
+                                   ("below", underside)] {
+                try pixels.withUnsafeBytes { bytes in
+                    try Data(bytes).write(to: root.appendingPathExtension(name + ".bgra"))
+                }
+            }
+        }
+        print("Shell passed. Fixed azimuth, gradient, opaque blackout, base, underside and recovery fade.")
     }
 
     @MainActor private static func checkTracking(_ start: CameraSnapshot, _ selection: SpherePlacement) {
@@ -227,7 +268,8 @@ struct WorldLockChecks {
                               imageToDisplay: .identity)
     }
 
-    // Compare the raster bounds with the two analytic tangent directions on each axis.
+    // The test poses keep the top and side tangents above the cut. The lip can
+    // extend past the sides during roll. Project the base profile independently.
     private static func edgeError(_ pixels: [UInt32], _ sphere: SphereInstance, _ camera: CameraSnapshot) -> Double {
         var minX = 1920, minY = 1080, maxX = 0, maxY = 0
         for offset in pixels.indices where pixels[offset] != 0 {
@@ -239,18 +281,38 @@ struct WorldLockChecks {
             maxY = max(maxY, y + 1)
         }
         let c = camera.view * SIMD4(sphere.center, 1)
-        func error(_ axis: Double, _ principal: Double, _ low: Int, _ high: Int) -> Double {
+        func tangent(_ axis: Double, _ principal: Double, _ sign: Double) -> Double {
             let depth = Double(-c.z)
             let angle = atan2(axis, depth)
             let extent = asin(Double(sphere.radius) / hypot(axis, depth))
-            return max(abs(principal + 1200 * tan(angle - extent) - Double(low)),
-                       abs(principal + 1200 * tan(angle + extent) - Double(high)))
+            return principal + 1200 * tan(angle + sign * extent)
         }
-        return max(error(Double(c.x), 940.8, minX, maxX), error(Double(-c.y), 523.8, minY, maxY))
+        var left = tangent(Double(c.x), 940.8, -1), right = tangent(Double(c.x), 940.8, 1)
+        let top = tangent(Double(-c.y), 523.8, -1)
+        var bottom = 0.0
+        let cut = Double(SphereMesh.defaultCut)
+        let edge = sqrt(1 - cut * cut)
+        let profile = [(0.054, 0.006), (0.054, 0.020), (0.039, 0.081), (0.020, 0.095)]
+        for (flare, drop) in profile {
+            for i in 0..<720 {
+                let angle = Double.pi * Double(i) / 360
+                let ring = Float(edge + flare)
+                let point = sphere.center + sphere.radius * SIMD3(ring * Float(sin(angle)), Float(cut - drop),
+                                                                   ring * Float(cos(angle)))
+                let p = camera.view * SIMD4(point, 1)
+                let x = 940.8 - 1200 * Double(p.x / p.z)
+                left = min(left, x)
+                right = max(right, x)
+                bottom = max(bottom, 523.8 + 1200 * Double(p.y / p.z))
+            }
+        }
+        return max(abs(left - Double(minX)), abs(right - Double(maxX)),
+                   abs(top - Double(minY)), abs(bottom - Double(maxY)))
     }
 
     private static func render(_ pass: SpherePass, _ queue: MTLCommandQueue, _ camera: CameraSnapshot,
-                               _ sphere: SphereInstance, visibility: Float = 1) -> [UInt32] {
+                               _ sphere: SphereInstance, visibility: Float = 1,
+                               display: SphereDisplay = SphereDisplay()) -> [UInt32] {
         let target = MTLRenderPassDescriptor()
         func texture(_ format: MTLPixelFormat, _ storage: MTLStorageMode) -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: 1920,
@@ -269,7 +331,7 @@ struct WorldLockChecks {
         target.depthAttachment.clearDepth = 1
         let commands = queue.makeCommandBuffer()!
         let encoder = commands.makeRenderCommandEncoder(descriptor: target)!
-        pass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: visibility)
+        pass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: visibility, display: display)
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()

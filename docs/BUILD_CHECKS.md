@@ -78,7 +78,11 @@ xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
 ```
 
-The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, the shared placement flow including the control parameter updates, and the Metal pass. It verifies canceling the first placement, restoring a previous lock, refusing placement changes while locked, rejecting invalid adjustments and placing again after reset. It compares projected world centers and analytic tangent bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
+The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, the shared placement flow including the control parameter updates, and the Metal pass. It verifies canceling the first placement, restoring a previous lock, refusing placement changes while locked, rejecting invalid adjustments and placing again after reset. It compares projected world centers, analytic shell tangents and projected base bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
+
+The same command saves `first-frame.above.bgra`, `first-frame.below.bgra` and `first-frame.blackout.bgra` beside the initial frame. Inspect the continuous curved gradient, top edge of the projecting lip and closed underside. The check samples the blue crown, cyan edge and recessed facade, verifies opaque blackout coverage and tests uniform half-opacity during recovery from three elevations.
+
+The shell uses local +Z toward the placement origin on the horizontal plane, +Y up and +X toward the original viewer's right. Its construction-time cut defaults to −0.46 radii and accepts −0.8 through −0.25. The base extends 0.095 radii below the cut. In `SpherePass.encode`, `SphereDisplay.emission` controls the light independently of tracking visibility. The default unfiltered draw uses one indexed mesh. Partial tracking fades add a depth-only draw so overlapping surfaces blend once.
 
 ## iOS placement controls
 
