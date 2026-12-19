@@ -38,7 +38,9 @@ internal fun BoxScope.SkylineControls(
         val scale = coroutineContext[MotionDurationScale]
         snapshotFlow { scale?.scaleFactor == 0f }.collect { state.reduceMotion(it) }
     }
-    var panel by remember(scene.mode) { mutableStateOf(Panel.HOME) }
+    var panel by remember(scene.mode) {
+        mutableStateOf(if (scene.scanPhase == ScanPhase.REVEALING) Panel.CLEAN else Panel.HOME)
+    }
     var confirm by remember(scene.mode) { mutableStateOf<Confirm?>(null) }
     val context = LocalContext.current.applicationContext
     val store = remember(context) { AndroidPreset(context.noBackupFilesDir) }
@@ -79,14 +81,14 @@ internal fun BoxScope.SkylineControls(
             else -> state.cancelEdit()
         }
     }
-    if (panel == Panel.CLEAN) {
+    if (panel == Panel.CLEAN && scene.scanPhase == null) {
         Box(Modifier.fillMaxSize().semantics {
             onClick("Show controls") { panel = Panel.HOME; true }
         }.pointerInput(Unit) { detectTapGestures { panel = Panel.HOME } })
         return
     }
-    if (scene.scanPhase != null && scene.tracking == TrackingStatus.TRACKING && panel == Panel.HOME) {
-        ScanControls(scene, state, surface) {
+    if (scene.scanPhase != null && scene.tracking == TrackingStatus.TRACKING && panel != Panel.PRESET) {
+        ScanControls(scene, state, surface, onShowControls = { panel = Panel.HOME }) {
             panel = Panel.PRESET
             fileAction()
         }
@@ -208,9 +210,13 @@ private fun BoxScope.ScanControls(
     scene: AndroidExperienceSnapshot,
     state: AndroidNightSphereState,
     surface: AndroidArSurface,
+    onShowControls: () -> Unit,
     onPreset: () -> Unit,
 ) {
     val phase = scene.scanPhase ?: return
+    if (phase == ScanPhase.REVEALING) {
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onShowControls() } })
+    }
     if (phase == ScanPhase.CHOOSING) {
         Box(Modifier.fillMaxSize().pointerInput(state, surface) {
             detectTapGestures { point ->
@@ -231,7 +237,7 @@ private fun BoxScope.ScanControls(
                         modifier = Modifier.padding(top = 8.dp).width(185.dp), color = Color.White)
                 }
                 ScanPhase.WEAK -> Text("Frame more lit roof edges and hold steady, or place manually.")
-                ScanPhase.REVEALING -> Text("✓  Position locked", color = Color(0xff70ffdc))
+                ScanPhase.REVEALING -> Text("✓  Position locked · Tap for controls", color = Color(0xff70ffdc))
                 else -> Text(if (scene.tapFailed) "Tap a numbered circle or sphere" else "Tap a location")
             }
         }

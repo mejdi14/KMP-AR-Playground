@@ -301,14 +301,17 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 // Submitted frames can be dropped, or still in flight when the user taps.
                 let registration = placement.landmarks.generation
                 let alignment = placement.alignmentGeneration
-                drawable.addPresentedHandler { [weak self, generation = displayGeneration, scanFrame] drawable in
+                // Keep the Kotlin scan session on the main actor. Metal only reports a timestamp.
+                let record: @MainActor @Sendable (TimeInterval) -> Void = {
+                    [weak self, generation = displayGeneration, scanFrame] time in
+                    guard let self, self.displayGeneration == generation,
+                          time > (self.displayed?.time ?? -.infinity) else { return }
+                    self.displayed = (selection, time, registration, alignment, scanFrame)
+                }
+                drawable.addPresentedHandler { drawable in
                     let time = drawable.presentedTime
                     guard time > 0 else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.displayGeneration == generation,
-                              time > (self.displayed?.time ?? -.infinity) else { return }
-                        self.displayed = (selection, time, registration, alignment, scanFrame)
-                    }
+                    DispatchQueue.main.async { record(time) }
                 }
                 #endif
             }

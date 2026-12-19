@@ -35,6 +35,22 @@ class SkylineScanTest {
     }
 
     @Test
+    fun reducedMotionKeepsAllThreeTargetsAndSkipsTheSweepAndGrowth() {
+        for (i in 0..2) {
+            val scan = SkylineScan()
+            scan.advance(camera(), 0.0, true, skyline())
+            val frame = scan.advance(camera(), .81, true, skyline())
+            assertEquals(ScanPhase.CHOOSING, frame.phase)
+            val u = frame.uniforms
+            assertEquals(0f, u[4])
+            val j = 8 + 4 * i
+            val choice = assertNotNull(scan.choose(frame, u[j].toDouble(), u[j+1].toDouble(), 1.0))
+            assertEquals(u[j].toDouble(), camera().project(choice.center)!!.xPixels, .01)
+            assertEquals(ScanPhase.FINISHED, scan.advance(camera(), 1.0, true, null).phase)
+        }
+    }
+
+    @Test
     fun followsFeaturesAndLocksTheDisplayedRay() {
         val scan = SkylineScan()
         val frame = scan.complete(skyline())

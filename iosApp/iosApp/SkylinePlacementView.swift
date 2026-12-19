@@ -60,6 +60,7 @@ struct SkylinePlacementView<Camera: View>: View {
             editingSlider = false
             rejectedAdjustment = false
             presetConfirmation = nil
+            if mode == .locked && placement.scanPhase == .revealing { cleanView = true }
             if mode != .locked && mode != .recovering { cleanView = false }
         }
         .onChange(of: controlsAvailable) { _, available in

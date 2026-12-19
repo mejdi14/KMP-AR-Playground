@@ -94,7 +94,7 @@ internal class AndroidNightSphereState {
 
     fun scanFrame(world: Long, revision: Long, camera: PlacementCamera, seconds: Double, luma: ByteArray?) =
         synchronized(lock) {
-            if (world != this.world || revision != alignmentRevision || scanPhase == null ||
+            if (world != this.world || revision != alignmentRevision || scanPhase == null || scanPhase == ScanPhase.WEAK ||
                 experience.tracking != TrackingStatus.TRACKING
             ) return@synchronized null
             val frame = scan.advance(camera, seconds, systemReducedMotion || experience.settings.reducedMotion, luma)

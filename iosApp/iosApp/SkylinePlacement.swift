@@ -94,7 +94,7 @@ final class SkylinePlacement: ObservableObject {
     }
 
     func scanFrame(_ camera: CameraSnapshot, image: CVPixelBuffer) -> ScanFrame? {
-        guard let scan, !aligning, let calibration = camera.placementCamera else { return nil }
+        guard let scan, scanPhase != .weak, !aligning, let calibration = camera.placementCamera else { return nil }
         let frame = scan.advance(camera: calibration, seconds: camera.timestamp,
                                  reducedMotion: systemReducedMotion || settings.reducedMotion,
                                  luma: scan.needsImage(seconds: camera.timestamp) ? camera.scanLuma(image) : nil)
@@ -115,6 +115,7 @@ final class SkylinePlacement: ObservableObject {
         scanPhase = .revealing
         return true
     }
+
     private let presetStore: SkylinePresetStore?
     @Published private(set) var presetStatus = PresetStatus.empty
     @Published private(set) var presetMessage: String?
