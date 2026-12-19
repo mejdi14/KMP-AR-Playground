@@ -2,9 +2,16 @@
 
 Keep recordings, measurements and Instruments traces local, outside Git. Record the build, iOS version, phone orientation, lighting, reflections, landmark range, placement settings and correction state for each run. Keep both feet inside the room and the window closed.
 
+## Live scan on both phones
+
+- Test portrait and landscape with three different views. Check that the pulse travels from the lower scene to the visible skyline and the traces coincide with camera edges. Reframe and rescan to verify that suggestions follow real features.
+- Try each number and its wireframe on separate runs. Watch the base as the turquoise shell grows. Check the revealed sphere against the same landmark through a pan, return, small step and brief interruption. Verify clean view, adjustment, reset and preset realignment.
+- Try blank sky, glass reflections, lens cover, rotation and a pause mid-scan. Check that old sites cannot be selected after a rescan or loss of tracking. Confirm manual placement is available again with tracking. Repeat with reduced motion.
+- Measure frame times during image sampling, the white pulse, selection and reveal. Check for delayed taps and track thermal behavior separately from the locked scene.
+
 ## Tracking through glass
 
-1. Add `-SkylineLandmarkMarker` and `-SkylineTrackingDiagnostics` to the Xcode scheme’s Run arguments. With room lights off and correction off, frame a bright, stationary corner near the horizon about 500 m away. Place at center, set distance to the estimated range, diameter 160 m and elevation +80 m, then lock. The hollow magenta ring marks the original tap in the same camera frame as the sphere. Start with the corner at its center. A large tap offset biases measurements during roll.
+1. Add `-SkylineLandmarkMarker` and `-SkylineTrackingDiagnostics` to the Xcode scheme’s Run arguments. With room lights off and correction off, frame a bright, stationary corner near the horizon about 500 m away. Choose **Manual**, place at center, set distance to the estimated range, diameter 160 m and elevation +80 m, then lock. The hollow magenta ring marks the original tap in the same camera frame as the sphere. Start with the corner at its center. A large tap offset biases measurements during roll.
 2. Record one fixed orientation locally. Hold naturally for 15 s, pan slowly with slight roll for 10 s, take a 30 cm sideways step and return over 10 s, pan quickly until the target leaves view and return by 45 s. Finish at the starting viewpoint after at least 60 s. Keep ordinary shake. Include street traffic and a bright area that changes exposure. Note tracking loss, time without matches, jumps, return delay and any missing samples. Never count an invisible target as zero error.
 3. Repeat with correction on, then repeat both runs with room lights on. Recheck in portrait and landscape in separate recordings. In a separate recovery pass, rotate, background the app, resume and return to the landmark. Check that the sphere disappears during tracking loss and resumes without an offset. Record failed recovery or any manual realignment.
 4. Sample the center of the ring and the **same real corner** in visible frames at a fixed cadence (aim for 4 Hz or more), plus the first visible frame on return. Use top-left pixels from the same uncropped recording. Include the initial and final frames. Keep one CSV per run. Use the header below, leave the event empty except for `return` once, and add all intermediate samples. These three example rows only illustrate the format.

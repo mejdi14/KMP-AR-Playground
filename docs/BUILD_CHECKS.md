@@ -62,6 +62,12 @@ The check creates an in-memory 1920 × 1440 two-plane pixel buffer, uses the pro
 
 The camera pass expects [ARKit full-range YCbCr](https://developer.apple.com/documentation/arkit/arframe/capturedimage) and writes display-encoded RGB into a BGRA8Unorm drawable. Geometry should use the same `CameraSnapshot` and depth attachment. To check compilation for device hardware, repeat the unsigned Xcode command with `-destination 'generic/platform=iOS'`.
 
+## Scan replay
+
+Run the README Gradle tests and iOS simulator build, then run the Metal replay followed by the Android Python replay. Both use a synthetic textured skyline. The iOS test samples a two-plane camera buffer. The Android tests cover rotation and row padding separately and export the shared scan uniforms. Each GPU test checks three illuminated rims. The Android replay compares four scan frames against the Metal files when available, with a threshold of one mean absolute RGB code per frame.
+
+The four 1920 × 1080 BGRA files under `build/skyline-replay/` have the prefix `optical.scan-` and suffixes `wave`, `sites`, `grow` and `reveal`. In the local simulator and SwiftShader run the largest mean error was 0.193 codes across both Android tiers. This checks rendering consistency with synthetic geometry. Camera timing, image quality and registration on hardware still need field checks.
+
 ## iOS world-lock and visual replay
 
 On Apple silicon, build the iOS simulator app above, boot one iOS simulator, and run from the repository root.
@@ -110,7 +116,7 @@ For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video
 
 Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.
 
-On iPhone, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and returns to aiming when tracking is ready.
+On iPhone, choose **Manual**, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and starts a fresh scan when tracking is ready.
 
 Run the flow in portrait and landscape with VoiceOver, larger accessibility text and Reduce Motion. At large text sizes, scroll the adjustments while the Lock and Cancel buttons stay available. The placement controls use the `placement.` accessibility identifier prefix.
 
@@ -135,7 +141,7 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,SpillLighting,RoofMask,OpticalPass}.swift \
+  iosApp/iosApp/{CameraSnapshot,ScanCamera,CameraPass,SpherePass,SpillLighting,RoofMask,OpticalPass}.swift \
   iosApp/Tests/OpticalChecks.swift -o build/ios-baseline/optical-checks &&
 xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
 ```
@@ -211,7 +217,7 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,LandmarkRegistration,RoofMask,SkylinePlacement,SkylinePresetStore,SpherePass,SpillLighting}.swift \
+  iosApp/iosApp/{CameraSnapshot,ScanCamera,CameraPass,LandmarkRegistration,RoofMask,SkylinePlacement,SkylinePresetStore,SpherePass,SpillLighting}.swift \
   iosApp/Tests/PresetChecks.swift -o build/ios-baseline/preset-checks
 xcrun simctl spawn booted "$PWD/build/ios-baseline/preset-checks"
 ```
@@ -283,7 +289,7 @@ SwiftShader runs the exported production GLSL with a synthetic camera texture. L
 
 Run the Android Gradle checks above. AndroidArHostTest covers support and permission decisions, rejected taps across rotation and timeout, editor changes, interrupted correction, fresh-world restore, replacement, partial writes, malformed data and deletion. The host tests simulate a fresh state holder and file, without launching an Activity or rendering Compose.
 
-On a supported phone, choose **Aim**, tap a recognizable landmark or use the center crosshair, adjust the sliders and **Lock**. Verify that tapping the view leaves the lock unchanged. **Unlock** edits the dimensions and elevation. **Cancel** restores the last lock. **Realign** hides the scene until you tap the *original* landmark, before elevation changes. **Clean view** exits by tap or Back. Under **Display**, check both styles, pause, restart, system animation removal and separate bloom and spill.
+On a supported phone, choose **Aim manually**, tap a recognizable landmark or use the center crosshair, adjust the sliders and **Lock**. Verify that tapping the view leaves the lock unchanged. **Unlock** edits the dimensions and elevation. **Cancel** restores the last lock. **Realign** hides the scene until you tap the *original* landmark, before elevation changes. **Clean view** exits by tap or Back. Under **Display**, check both styles, pause, restart, system animation removal and separate bloom and spill.
 
 Trace roof corners in order. **Previous** or **Next** selects one to move on the next tap, then tapping appends again. Set approximate range for parallax. Use **Façade** and **Pavement** to mark nearby surfaces and size their light patches. **Done** ends editing. The ARCore local reference is session-specific. There is no automatic landmark matching. **Preset** saves one private calibration with no images in the app’s no-backup directory. Restore requires a new tracked landmark tap. **Clear** resets the live world only. **Preset → Delete** removes the file.
 

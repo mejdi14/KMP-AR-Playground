@@ -22,6 +22,14 @@ Pass scalar Doubles to `PlacementCamera.companion.create(origin:qx:qy:qz:qw:widt
 
 For viewport W × H the focal lengths are `fx = W p00 / 2` and `fy = H p11 / 2`. The principal point is `cx = W (1 − p02) / 2`, `cy = H (1 + p12) / 2`. The signs differ because screen Y increases downward. This assumes zero skew and positive focal lengths.
 
+## Skyline scan
+
+Sample a 160 × 160 array in normalized, top-left display coordinates. Each cell averages four points on the luminance plane. ARKit uses the inverse display transform. ARCore maps three view corners into CPU image pixels and respects both plane strides. Native code releases the image before analysis. The GPU independently samples the current image for fine edges.
+
+During mapping the shared scanner samples at intervals of at least 320 ms. It looks for a supported vertical change in luminance along a horizontal run with texture below it. A local height profile guides the white wave and helps suppress isolated foreground edges. Candidates must reproject near supported edges in the previous sample. Joint scoring favors three separated sites with room for their numbers. Without three matches the scan offers manual aim or a new scan.
+
+Each ring marks a ray through the chosen cell center. The initial range is the manual default. The diameter targets about 52% of the smaller viewport dimension. A world-up offset of 0.555 radii accounts for the shell cut and plinth. The projected previews follow these saved world points on each tracked frame. Tap tests use the circles and number badges submitted with the displayed calibration, and commit the saved placement directly. The white grid carries no metric depth or occlusion data.
+
 ## Placement and edits
 
 At tap time call `camera.place(xPixels:yPixels:parameters:)`. The normalized camera direction is proportional to `[(x − cx) / fx, (cy − y) / fy, −1]`. Rotate into the world, then compute
@@ -48,7 +56,7 @@ The common tests use independent full-HD pixel fixtures and a 0.30 m right step 
 
 On iPhone, the drawable's presentation callback records a value-only snapshot, orientation and view bounds for aiming. Accept a tap only while tracking is normal, the geometry still matches and the presentation and camera timestamps are each within 200 ms of their respective current times. A pause, interruption, tracking loss or resize invalidates pending selections. The tap commits one shared placement. Every subsequent draw uses that same world transform with the current frame's view and projection.
 
-Observe `renderer.placement` directly for control updates. Normal tracking enters aiming. A tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
+Observe `renderer.placement` directly for control updates. Normal tracking enters aiming with the scan active. Choose **Manual** to dismiss the scan. A manual tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
 
 ### Tracking visibility
 
