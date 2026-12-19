@@ -2,6 +2,7 @@ import ARKit
 import AVFoundation
 import Combine
 import MetalKit
+import SharedLogic
 
 @MainActor
 final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessionDelegate, MTKViewDelegate {
@@ -21,6 +22,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
     private var spherePass: SpherePass?
+    private let character = CharacterAnimation(seed: 14)
     private var displayed: (selection: DisplayedCamera, time: TimeInterval)?
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
@@ -54,7 +56,10 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
-        if placement.place(selection) { invalidateDisplay() }
+        if placement.place(selection) {
+            character.restart()
+            invalidateDisplay()
+        }
     }
 
     private func invalidateDisplay() {
@@ -99,6 +104,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func awaitFreshFrame() {
+        character.resume()
         invalidateDisplay()
         let now = CACurrentMediaTime()
         health = TrackingHealth(now: now)
@@ -106,6 +112,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func suspend(_ reason: TrackingHealth.Reason) {
+        character.pause()
         let now = CACurrentMediaTime()
         health.lose(reason, now: now)
         report(now: now)
@@ -226,7 +233,9 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
         if health.reason == .normal && health.lastFrame == camera.timestamp {
             if let sphere = placement.sphere {
-                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: health.visibility)
+                character.update(timestampSeconds: camera.timestamp)
+                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: health.visibility,
+                                  display: SphereDisplay(character: character))
             } else {
                 // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
                 #if !targetEnvironment(simulator)

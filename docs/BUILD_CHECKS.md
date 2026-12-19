@@ -84,6 +84,23 @@ The same command saves `first-frame.above.bgra`, `first-frame.below.bgra` and `f
 
 The shell uses local +Z toward the placement origin on the horizontal plane, +Y up and +X toward the original viewer's right. Its construction-time cut defaults to −0.46 radii and accepts −0.8 through −0.25. The base extends 0.095 radii below the cut. In `SpherePass.encode`, `SphereDisplay.emission` controls the light independently of tracking visibility. The default unfiltered draw uses one indexed mesh. Partial tracking fades add a depth-only draw so overlapping surfaces blend once.
 
+## Blue character checks
+
+The shared tests above sample `CharacterAnimation` at 24, 30, 60 and 120 fps with dropped frames, pauses, restarts and five loop boundaries. Each successful placement starts a 0.48 s wake. The 12 s gaze cycle continues at full brightness across the wrap. A session interruption freezes the last sample until the first usable camera frame after resume.
+
+The world-lock command also compares the animated shell against the unlit silhouette, checks eye widths and heights, and compares the opening frame with the same pose three loops later. Look beside the original frame for these 1920 × 1080 BGRA8 outputs.
+
+| Suffix | Seconds | Expected |
+| --- | ---: | --- |
+| `.open.bgra` | 0.70 | Rightward gaze, narrower far eye |
+| `.blink.bgra` | 1.56 | Two short closed lids |
+| `.happy.bgra` | 3.35 | Paired arches |
+| `.front.bgra` | 4.10 | Nearly symmetric upright eyes |
+| `.squint.bgra` | 5.20 | Tilt and unequal squint |
+| `.turn.bgra` | 6.70 | Far eye hidden behind the curved shell |
+
+For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video_size 1920x1080 -loop 0 build/ios-baseline/first-frame.open.bgra` if FFmpeg is installed. On hardware, watch the full cycle while panning and after an interruption. Only the expression should rotate in the building's frame. Confirm that adjusting or locking the placement keeps the animation running.
+
 ## iOS placement controls
 
 Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.

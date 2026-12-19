@@ -10,6 +10,8 @@ struct SphereVertex {
 struct SphereUniforms {
     float4 viewer; // object-space eye position and tracking visibility
     float4 material; // attenuated emission, cut height, plinth height, reserved
+    float3x3 face; // building-local direction to animated face basis
+    float4 eyes; // left and right openness, arch, opacity
 };
 
 vertex SphereVertex sphereVertex(uint index [[vertex_id]],
@@ -29,6 +31,35 @@ static float3 displayColor(float3 n, float cut) {
     const float3 gradient = mix(blue, edge, powr(1 - saturate(height * 2.45), 1.65));
     const float sheen = powr(saturate(dot(n, normalize(float3(-0.25, 0.68, 0.70)))), 14.0);
     return gradient + float3(0.082, 0.185, 0.035) * sheen;
+}
+
+static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) {
+    // Two spherical caps centered at +/- 0.34 rad. Project onto each cap's
+    // own tangent axes so the farther eye rolls naturally around the limb.
+    const float3 p = u.face * n;
+    const float side = p.x < 0 ? -1.0 : 1.0;
+    const float2 axis = float2(sin(0.34f) * side, cos(0.34f));
+    const float x = dot(p.xz, float2(axis.y, -axis.x));
+    const float open = p.x < 0 ? u.eyes.x : u.eyes.y;
+    const float smile = u.eyes.z;
+    const float y = p.y - max(0.0f, u.material.y + 0.36f)
+        - smile * (0.058 - 3.8 * x * x);
+    const float2 extent = float2(0.148 + 0.031 * smile, 0.023 + 0.285 * open + 0.022 * smile);
+    const float radius = min(extent.x, extent.y);
+    const float2 q = abs(float2(x, y)) - extent + radius;
+    const float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    const float aa = clamp(0.65f * fwidth(d), 0.002f, 0.05f);
+    const float coverage = 1 - smoothstep(-aa, aa, d);
+    // Cool bevel and a short crescent highlight on the upper-left shoulder.
+    const float2 uv = float2(x, y) / extent;
+    const float bevel = smoothstep(-0.048, 0.0, d);
+    const float glint = smoothstep(0.54, 0.97, dot(uv, float2(-0.65, 0.7))) * open;
+    const float3 porcelain = mix(float3(0.84, 0.92, 1), float3(1, 0.995, 1),
+                                 smoothstep(-1.0, 0.6, uv.y));
+    const float3 light = porcelain - float3(0.11, 0.065, 0) * bevel + glint * 0.14;
+    const float aura = 1 - smoothstep(-0.02, 0.095, d);
+    const float3 color = mix(blue + float3(0.13, 0.105, 0.03) * aura, light, coverage);
+    return mix(blue, color, u.eyes.w * step(0.7, dot(p.xz, axis)));
 }
 
 static float3 plinthColor(float3 p, float3 material) {
@@ -56,7 +87,7 @@ fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUnif
     const float3 housing = float3(0.018, 0.022, 0.035) + float3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
     const float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
-    const float3 lit = displayColor(n, u.material.y) * falloff;
+    const float3 lit = characterColor(displayColor(n, u.material.y), n, u) * falloff;
     // The camera pass currently writes display-encoded RGB into BGRA8Unorm.
     return float4(mix(housing, lit, u.material.x), u.viewer.w);
 }

@@ -1,4 +1,5 @@
 import Metal
+import SharedLogic
 import simd
 
 struct SphereInstance: Equatable {
@@ -89,6 +90,21 @@ struct SphereMesh {
 /// Independent of tracking visibility. Zero emission still draws a solid building.
 struct SphereDisplay {
     var emission: Float = 1
+    var face = matrix_identity_float3x3
+    var eyes = SIMD4<Float>.zero
+
+    init(emission: Float = 1) {
+        self.emission = emission
+    }
+
+    init(character: CharacterAnimation) {
+        emission = character.emission
+        let yaw = simd_quatf(angle: character.yaw, axis: [0, 1, 0])
+        let pitch = simd_quatf(angle: -character.pitch, axis: [1, 0, 0])
+        let roll = simd_quatf(angle: character.roll, axis: [0, 0, 1])
+        face = simd_float3x3(yaw * pitch * roll).transpose
+        eyes = [character.leftOpen, character.rightOpen, character.arch, 1]
+    }
 }
 
 final class SpherePass {
@@ -150,7 +166,8 @@ final class SpherePass {
         let emission = display.emission.isFinite ? min(1, max(display.emission, 0)) : 0
         // Mild atmospheric extinction for an extended luminous surface.
         var uniforms = (SIMD4(viewer.x, viewer.y, viewer.z, min(visibility, 1)),
-                        SIMD4(emission * exp(-0.00012 * distance), cut, SphereMesh.baseHeight, 0))
+                        SIMD4(emission * exp(-0.00012 * distance), cut, SphereMesh.baseHeight, 0),
+                        display.face, display.eyes)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
         encoder.setDepthStencilState(depth)
         encoder.setFrontFacing(.counterClockwise)

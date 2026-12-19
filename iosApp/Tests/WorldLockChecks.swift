@@ -84,6 +84,7 @@ struct WorldLockChecks {
         let hidden = render(pass, queue, start, fixed, visibility: 0)
         precondition(hidden.allSatisfy { $0 == 0 })
         try checkShell(pass, queue, fixed)
+        try checkCharacter(pass, queue)
         var peak: Float = 0
         var silhouettePeak = 0.0
         let sequence = [
@@ -164,6 +165,74 @@ struct WorldLockChecks {
             }
         }
         print("Shell passed. Fixed azimuth, gradient, opaque blackout, base, underside and recovery fade.")
+    }
+
+    private static func checkCharacter(_ pass: SpherePass, _ queue: MTLCommandQueue) throws {
+        let camera = snapshot()
+        let c = camera.view.inverse * SIMD4<Float>(0, 0, -500, 1)
+        let sphere = SphereInstance(center: [c.x, c.y, c.z], radius: 80, origin: home)
+        let animation = CharacterAnimation(seed: 14)
+        let dark = render(pass, queue, camera, sphere, display: SphereDisplay(emission: 0))
+        var opening = [UInt32]()
+        for (name, time) in [("wake", 0.0), ("open", 0.7), ("blink", 1.56), ("happy", 3.35),
+                             ("front", 4.1), ("squint", 5.2), ("turn", 6.7), ("loop", 36.7)] {
+            animation.update(timestampSeconds: time)
+            let display = SphereDisplay(character: animation)
+            let pixels = render(pass, queue, camera, sphere, display: display)
+            for i in pixels.indices {
+                precondition(pixels[i] >> 24 == dark[i] >> 24, "Moving shell at \(name)")
+            }
+            if name == "wake" {
+                precondition(pixels == dark)
+                continue
+            }
+            if name == "open" {
+                opening = pixels
+                var off = display
+                off.emission = 0
+                precondition(render(pass, queue, camera, sphere, display: off) == dark)
+            }
+            if name == "loop" {
+                precondition(pixels == opening)
+                continue
+            }
+
+            // Count red-rich white columns separately from the blue gradient.
+            var widths = [Int]()
+            var previous = false
+            var height = 0
+            for x in 740...1140 {
+                var count = 0
+                for y in 335...625 where (pixels[y * 1920 + x] >> 16) & 255 > 155 {
+                    count += 1
+                }
+                if count > 0 {
+                    if !previous { widths.append(0) }
+                    widths[widths.count - 1] += 1
+                }
+                previous = count > 0
+                height = max(height, count)
+            }
+            precondition(widths.count == (name == "turn" ? 1 : 2), "\(name) eye widths \(widths)")
+            switch name {
+            case "open":
+                precondition(widths[1] < widths[0] - 8 && height > 110)
+            case "front":
+                precondition(abs(widths[1] - widths[0]) < 3 && height > 110)
+            case "blink": precondition((5...16).contains(height))
+            case "happy": precondition((16...40).contains(height))
+            case "squint": precondition((32...75).contains(height))
+            default: break
+            }
+            if CommandLine.arguments.count > 2 {
+                let root = URL(fileURLWithPath: CommandLine.arguments[2]).deletingPathExtension()
+                try pixels.withUnsafeBytes { bytes in
+                    try Data(bytes).write(to: root.appendingPathExtension(name + ".bgra"))
+                }
+            }
+            print("\(name): widths \(widths), max column height \(height)")
+        }
+        print("Character passed. Fixed shell, expression, foreshortening, blackout and three loops.")
     }
 
     @MainActor private static func checkTracking(_ start: CameraSnapshot, _ selection: SpherePlacement) {
