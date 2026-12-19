@@ -44,3 +44,20 @@ On the baseline host, Gradle's default IPv4 route received a missing-resource re
 ## Device inventory
 
 Use `xcrun simctl list devices available`, `xcrun devicectl list devices`, and `adb devices -l` locally. Keep device identifiers and personal names out of reports and source control. The baseline host had iOS 26.5 simulators for iPhone 17 Pro, iPhone 17e and iPad Pro 11-inch (M5), and one configured Android virtual device. The paired Apple device was disconnected and ADB listed no connected targets. Camera tracking and apartment validation remain pending on physical hardware.
+
+## iOS camera pipeline
+
+From the repository root on an Apple silicon Mac with Metal available, run the synthetic camera checks.
+
+```sh
+mkdir -p build/ios-baseline
+xcrun swiftc -O iosApp/iosApp/CameraSnapshot.swift iosApp/iosApp/CameraPass.swift \
+  iosApp/Tests/CameraPipelineChecks.swift \
+  -module-cache-path build/ios-baseline/CameraCheckModuleCache \
+  -o build/ios-baseline/camera-pipeline-checks
+build/ios-baseline/camera-pipeline-checks
+```
+
+The check creates an in-memory 1920 × 1440 two-plane pixel buffer, uses the production Core Video texture bridge and Metal shader, and tests four orientations with a center crop to 16:9 or 9:16. It checks 512 projected colors, a subpixel sensor round trip, lifecycle transitions, and the two-frame GPU limit. The transforms are synthetic. On a device, compare projected landmarks against the camera image through rotation and check interruptions and permission changes.
+
+The camera pass expects [ARKit full-range YCbCr](https://developer.apple.com/documentation/arkit/arframe/capturedimage) and writes display-encoded RGB into a BGRA8Unorm drawable. Geometry should use the same `CameraSnapshot` and depth attachment. To check compilation for device hardware, repeat the unsigned Xcode command with `-destination 'generic/platform=iOS'`.
