@@ -237,10 +237,14 @@ def optics(compact=False):
         gl.glUniform1i(loc(shader, "lowRange"), compact)
     for i, key in enumerate(("camera", "building", "tight", "wide", "roof")):
         gl.glUniform1i(loc(composite, key), i)
-    for key in ("wall", "road"):
-        patch = floats(key)
+    gl.glUniformMatrix3fv(loc(composite, "footprint"), 1, 0, floats("footprint").tobytes())
+    def apply_patch(key, name):
+        patch = floats(name)
         gl.glUniformMatrix3fv(loc(composite, key), 1, 0, patch[:9].tobytes())
         gl.glUniform4fv(loc(composite, key+"Response"), 1, patch[9:].tobytes())
+
+    apply_patch("wall", "wall")
+    apply_patch("road", "road")
 
     def draw(time, edge=None, bloom=True):
         if edge:
@@ -304,6 +308,21 @@ def optics(compact=False):
     assert np.array_equal(draw(0.7, 330.0), original)
     assert np.array_equal(boundary[601:], original[601:])
     assert 60 < boundary[600, 960, 2] < 225
+    # A constant exposure under the plinth isolates the world-space shadow.
+    apply_patch("road", "driveway")
+    camera.sample(0)
+    gray = np.full((H, W, 4), 48, dtype=np.uint8)
+    gray[:, :, 3] = 255
+    gl.glTexSubImage2D(0xDE1, 0, 0, 0, W, H, 0x1908, 0x1401, gray.tobytes())
+    shadow = draw(0.0, bloom=False)
+    assert shadow[667, 960, 2] < 42 and shadow[690, 960, 2] == 48
+    pool = draw(0.7, bloom=False)
+    assert int(pool[690, 960, 2]) > int(pool[667, 960, 2]) + 25
+    assert np.all(draw(0.7, 600.5)[601:] == 48)
+    apply_patch("road", "road")
+    camera.sample(0)
+    gl.glTexSubImage2D(0xDE1, 0, 0, 0, W, H, 0x1908, 0x1401, np.pad(
+        original[::-1], ((0, 0), (0, 0), (0, 1)), constant_values=255).tobytes())
     tier = "Compact RGBA8" if compact else "High RGBA16F"
     print(f"{tier} passed independent bloom, fractional roof and hidden energy checks.")
     if compact:

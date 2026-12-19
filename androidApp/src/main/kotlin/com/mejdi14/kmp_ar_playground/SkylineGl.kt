@@ -107,6 +107,7 @@ internal class SkylineGl {
     private val compositeRoof = glGetUniformLocation(composite, "hasRoof")
     private val wall = glGetUniformLocation(composite, "wall")
     private val wallResponse = glGetUniformLocation(composite, "wallResponse")
+    private val footprint = glGetUniformLocation(composite, "footprint")
     private val road = glGetUniformLocation(composite, "road")
     private val roadResponse = glGetUniformLocation(composite, "roadResponse")
     private val hdr = glGetString(GL_EXTENSIONS).let {
@@ -227,6 +228,7 @@ internal class SkylineGl {
         glUniform1i(compositeRoof, hasRoof)
         glUniformMatrix3fv(wall, 1, false, scene.wall.inverse, 0)
         glUniform4fv(wallResponse, 1, scene.wall.response, 0)
+        glUniformMatrix3fv(footprint, 1, false, scene.footprint.inverse, 0)
         glUniformMatrix3fv(road, 1, false, scene.road.inverse, 0)
         glUniform4fv(roadResponse, 1, scene.road.response, 0)
         glDrawArrays(GL_TRIANGLES, 0, 3)

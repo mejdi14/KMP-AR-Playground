@@ -57,17 +57,7 @@ internal class ProjectedPatch {
         column(0, rx * w, 0f, rz * w, 0f)
         column(3, ux * h, uy * h, uz * h, 0f)
         column(6, x, y, z, 1f)
-        // Each row of the adjugate is the cross product of the other two columns.
-        repeat(3) { row ->
-            val a = ((row + 1) % 3) * 3
-            val b = ((row + 2) % 3) * 3
-            inverse[row] = plane[a + 1] * plane[b + 2] - plane[b + 1] * plane[a + 2]
-            inverse[row + 3] = plane[a + 2] * plane[b] - plane[b + 2] * plane[a]
-            inverse[row + 6] = plane[a] * plane[b + 1] - plane[b] * plane[a + 1]
-        }
-        val det = inverse[0] * plane[0] + inverse[3] * plane[1] + inverse[6] * plane[2]
-        if (abs(det) < 1e-5f) return
-        for (i in inverse.indices) inverse[i] /= det
+        if (!invertPlane()) return
         val dx = scene.model[12] - x
         val dy = scene.model[13] - y
         val dz = scene.model[14] - z
@@ -78,5 +68,35 @@ internal class ProjectedPatch {
         response[1] = (dx * ux + dy * uy + dz * uz) / range
         response[2] = 1f / (1f + .085f * (ratio * ratio - 1f))
         response[3] = if (guide) 1f else 0f
+    }
+
+    // Map NDC to the horizontal plane at the foot in units of sphere radius.
+    fun projectFootprint(clip: FloatArray) {
+        val bottom = SphereMesh.CUT - SphereMesh.BASE_HEIGHT
+        for (i in 0..2) {
+            val row = if (i == 2) 3 else i
+            plane[i] = clip[row]
+            plane[i + 3] = clip[8 + row]
+            plane[i + 6] = clip[12 + row] + bottom * clip[4 + row]
+        }
+        invertPlane()
+    }
+
+    private fun invertPlane(): Boolean {
+        // Each row of the adjugate is the cross product of the other two columns.
+        repeat(3) { row ->
+            val a = ((row + 1) % 3) * 3
+            val b = ((row + 2) % 3) * 3
+            inverse[row] = plane[a + 1] * plane[b + 2] - plane[b + 1] * plane[a + 2]
+            inverse[row + 3] = plane[a + 2] * plane[b] - plane[b + 2] * plane[a]
+            inverse[row + 6] = plane[a] * plane[b + 1] - plane[b] * plane[a + 1]
+        }
+        val det = inverse[0] * plane[0] + inverse[3] * plane[1] + inverse[6] * plane[2]
+        if (abs(det) < 1e-5f) {
+            inverse.fill(0f)
+            return false
+        }
+        for (i in inverse.indices) inverse[i] /= det
+        return true
     }
 }

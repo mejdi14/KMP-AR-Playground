@@ -98,6 +98,7 @@ internal class AndroidSkyline {
     val uniforms = FloatArray(32)
     val wall = ProjectedPatch()
     val road = ProjectedPatch()
+    val footprint = ProjectedPatch()
     val corners = FloatArray(Roofline.MAX_POINTS * 4)
     private var line = Roofline.EMPTY
     private var playbackRevision = -1L
@@ -136,7 +137,7 @@ internal class AndroidSkyline {
         val radius = model[5]
         val power = snapshot.settings.spillStrength.toFloat() * a.emission
         val lighting = (snapshot.facade != null || snapshot.pavement != null) &&
-            (power > 0f || snapshot.spillGuide != null)
+            (snapshot.settings.spillStrength > 0 || snapshot.spillGuide != null)
         fun vector(i: Int, r: Float, g: Float, b: Float, w: Float) {
             uniforms[i] = r
             uniforms[i + 1] = g
@@ -151,9 +152,14 @@ internal class AndroidSkyline {
         vector(16, a.visor, a.streaks, a.forms, a.monochrome)
         vector(20, a.spinRadians, a.driftSeconds, if (a.reducedMotion) 1f else 0f, 0f)
         vector(24, snapshot.settings.bloomStrength.toFloat(), visibility, 1f - exp(-0.00015f * distance), 1f)
-        vector(28, a.red * power, a.green * power, a.blue * power, if (lighting) 1f else 0f)
+        vector(28, a.red * power, a.green * power, a.blue * power, if (lighting) 1f + snapshot.settings.spillStrength.toFloat() else 0f)
         wall.project(snapshot.facade, this, snapshot.spillGuide == SpillSurface.FACADE)
         road.project(snapshot.pavement, this, snapshot.spillGuide == SpillSurface.PAVEMENT)
+        if (snapshot.pavement != null && snapshot.settings.spillStrength > 0) {
+            footprint.projectFootprint(clip)
+        } else {
+            footprint.inverse.fill(0f)
+        }
         if (line !== snapshot.roofline) {
             line = snapshot.roofline
             repeat(line.count) {

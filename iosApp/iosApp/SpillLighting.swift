@@ -51,16 +51,28 @@ struct SpillLighting {
     var strength: Float = 0
     var editing: SpillSurface?
 
+    // A ray's intersection with the horizontal plane at the foot of the
+    // building, in radius units. Never infer a ground surface from camera color.
+    private func footprint(_ clip: simd_float4x4, _ sphere: SphereInstance) -> simd_float3x3 {
+        guard pavement != nil, strength > 0 else { return simd_float3x3(diagonal: .zero) }
+        let model = (clip * sphere.model).columns
+        func xyw(_ p: SIMD4<Float>) -> SIMD3<Float> { [p.x, p.y, p.w] }
+        let bottom = model.3 + model.1 * (SphereMesh.defaultCut - SphereMesh.baseHeight)
+        let plane = simd_float3x3(xyw(model.0), xyw(model.2), xyw(bottom))
+        guard abs(plane.determinant) > 1e-5 else { return simd_float3x3(diagonal: .zero) }
+        return plane.inverse
+    }
+
     func uniforms(camera: CameraSnapshot, sphere: SphereInstance, display: SphereDisplay)
-    -> (ProjectedPatch, ProjectedPatch, SIMD4<Float>) {
+    -> (ProjectedPatch, ProjectedPatch, SIMD4<Float>, simd_float3x3) {
         let power = strength * display.emission
-        guard (facade != nil || pavement != nil), (power > 0 || editing != nil) else {
-            return (ProjectedPatch(), ProjectedPatch(), .zero)
+        guard (facade != nil || pavement != nil), (strength > 0 || editing != nil) else {
+            return (ProjectedPatch(), ProjectedPatch(), .zero, simd_float3x3(diagonal: .zero))
         }
         let clip = camera.projection * camera.view
         let wall = facade?.projected(clip, sphere: sphere, guide: editing == .facade)
         let road = pavement?.projected(clip, sphere: sphere, guide: editing == .pavement)
         let tint = display.palette * (power.isFinite ? min(1, max(0, power)) : 0)
-        return (wall ?? ProjectedPatch(), road ?? ProjectedPatch(), SIMD4(tint, 1))
+        return (wall ?? ProjectedPatch(), road ?? ProjectedPatch(), SIMD4(tint, 1 + strength), footprint(clip, sphere))
     }
 }

@@ -188,6 +188,22 @@ struct OpticalChecks {
         // Isolate a moving wall over uniform gray. Check both sides of each
         // projected axis at the center, inside the feather and past its limit.
         let gray = testImage(uniform: true)
+        // A flat receiver isolates the foot shadow from variations in the
+        // camera pixels. At this pose the front of the plinth ends at y=665.
+        let driveway = patch(960, 682, 24, 6)
+        let ground = SpillLighting(pavement: driveway, strength: 0.8)
+        let unlit = SphereDisplay(emission: 0)
+        let contact = try render("contact", strength: 0, display: unlit, spill: ground, background: gray)
+        let reflected = try render(strength: 0, spill: ground, background: gray)
+        let disabled = try render(strength: 0, spill: SpillLighting(pavement: driveway), background: gray)
+        let foot = 667 * width + 960, pool = 690 * width + 960
+        precondition(contact[foot] & 255 < 40 && contact[pool] & 255 == 48)
+        precondition(reflected[pool] & 255 > reflected[foot] & 255 + 25)
+        precondition(disabled[foot] & 255 == 48 && disabled[pool] & 255 == 48)
+        let rolled = try render(strength: 0, display: unlit, spill: ground,
+                                pose: snapshot(yaw: 0, roll: .pi / 2), background: gray)
+        precondition(rolled[540 * width + 832] & 255 < 40 && rolled[540 * width + 809] & 255 == 48)
+        print("Footprint passed. Camera roll, shadow, grazing light and zero spill.")
         let wallOnly = SpillLighting(facade: wall, strength: 1)
         let home = try render(strength: 0, spill: wallOnly, background: gray)
         for pose in [snapshot(yaw: 0.17, roll: 0.37), snapshot(yaw: -0.10, roll: -0.45, lateral: 0.30)] {
@@ -231,6 +247,8 @@ struct OpticalChecks {
             return RoofMask(line)
         }
         let roof = trace([(-200, 600.5), (2150, 600.5)])
+        let protected = try render(spill: ground, background: gray, roof: roof)
+        precondition(protected[foot] & 255 == 48 && protected[pool] & 255 == 48)
         for quality: OpticalPass.Quality in [.off, .balanced, .high, .compact] {
             let frame = try render(quality: quality, spill: spill, roof: roof)
             let base = quality == .off ? raw : quality == .balanced ? balanced : quality == .compact ? compact : lit

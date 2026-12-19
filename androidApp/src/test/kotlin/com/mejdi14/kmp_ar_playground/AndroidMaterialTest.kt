@@ -94,9 +94,15 @@ class AndroidMaterialTest {
             floats("show-$t", scene.uniforms + scene.face)
         }
         floats("wall", scene.wall.inverse + scene.wall.response)
+        floats("footprint", scene.footprint.inverse)
         floats("road", scene.road.inverse + scene.road.response)
         floats("optical.clip", scene.clip)
         floats("roof.clip", scene.viewProjection)
+        state.update {
+            setRecipient(SpillSurface.PAVEMENT, SpillRegion.create(origin, tap(960.0, 682.0).center, 24.0, 6.0))
+        }
+        render(60.7)
+        floats("driveway", scene.road.inverse + scene.road.response)
         for (y in listOf(600.5, 330.0)) {
             state.update {
                 val line = Roofline.EMPTY.adjusted(50.0)!!.marked(0, tap(-200.0, y))!!

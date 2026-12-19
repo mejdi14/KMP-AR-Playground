@@ -67,7 +67,8 @@ struct ProjectedPatch {
 struct SpillLighting {
     ProjectedPatch facade;
     ProjectedPatch pavement;
-    float4 tint;
+    float4 tint; // w is zero if inactive, otherwise one plus spill strength
+    float3x3 footprint;
 };
 
 static float2 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
@@ -104,15 +105,41 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     float4 shell = optics.w < 0 ? building.sample(s, uv) : building.read(uint2(in.position.xy));
     float3 glow = float3(0);
     if (optics.x > 0) {
-        glow = mix(tight.sample(s, uv).rgb, wide.sample(s, uv).rgb, 0.46) * (0.18 * optics.x);
+        // The soft outer lobe comes from the low-resolution shell only.
+        // Leave the camera out of the scatter and avoid a hard bloom boundary.
+        float3 scatter = wide.sample(s, uv).rgb;
+        if (optics.w > 0.0) {
+            float2 d = 0.78 / float2(wide.get_width(), wide.get_height());
+            float3 halo = wide.sample(s, uv + d).rgb + wide.sample(s, uv - d).rgb
+                + wide.sample(s, uv + float2(d.x, -d.y)).rgb + wide.sample(s, uv + float2(-d.x, d.y)).rgb;
+            scatter = mix(scatter, halo * 0.25, 0.58);
+        }
+        glow = mix(tight.sample(s, uv).rgb, scatter, 0.63) * (0.25 * optics.x);
     }
-    float2 response = 0;
-    if (spill.tint.w > 0 && shell.a == 0) {
-        float3 ndc = float3(uv * float2(2, -2) + float2(-1, 1), 1);
-        response = max(patchResponse(ndc, spill.facade), patchResponse(ndc, spill.pavement));
-        // Exclude deep shadows and luminous windows, including saturated signs.
-        float value = max3(rgb.r, rgb.g, rgb.b);
-        response.x *= smoothstep(0.026, 0.11, value) * (1 - smoothstep(0.38, 0.77, value));
+    float contact = 0.0;
+    float2 response = float2(0.0);
+    if (spill.tint.w > 0.0 && shell.a == 0.0) {
+        float3 ndc = float3(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 1.0);
+        float2 wallLight = patchResponse(ndc, spill.facade);
+        float2 ground = patchResponse(ndc, spill.pavement);
+        // Keep deep gaps and luminous windows intact. Only the user's
+        // pavement region can receive a contact shadow or grazing reflection.
+        float value = max(max(rgb.r, rgb.g), rgb.b);
+        float receiver = smoothstep(0.026, 0.11, value) * (1.0 - smoothstep(0.38, 0.77, value));
+        if (ground.x > 0.0) {
+            float3 foot = spill.footprint * ndc;
+            if (foot.z > 0.000001) {
+                float2 local = foot.xy / foot.z;
+                float radius = length(local);
+                float penumbra = 1.0 - smoothstep(0.91, 1.34, radius);
+                contact = penumbra * receiver * saturate(ground.x * 2.5) * (spill.tint.w - 1.0);
+                float streak = 1.0 / (1.0 + 2.8 * local.x * local.x);
+                ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
+            }
+        }
+        wallLight.x *= 1.18;
+        response = max(wallLight, ground);
+        response.x *= receiver;
     }
     if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(rgb, 1);
 
@@ -131,7 +158,7 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
             shell.rgb = mix(shell.rgb, soft.rgb / max(0.001, soft.a), 0.55);
         }
         // Low-intensity airlight, no atmospheric veil over the real image.
-        float3 radiance = shell.rgb * 1.30 + float3(0.009, 0.014, 0.025) * optics.z;
+        float3 radiance = shell.rgb * 1.30 + float3(0.014, 0.017, 0.026) * optics.z;
         // Unit slope at the shoulder and smooth convergence to display white.
         float3 excess = max(radiance - 0.68, 0.0);
         shell.rgb = min(radiance, 0.68) + excess / (1 + excess / 0.32);
@@ -140,7 +167,7 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     const float3 scene = linearCamera(rgb);
     // Estimate reflectance from the local camera pixel. Keep shadow detail
     // and surface grain instead of adding a constant colored veil.
-    float3 surface = scene;
+    float3 surface = scene * (1.0 - 0.78 * contact);
     if (response.x > 0) {
         float gray = dot(scene, float3(0.2126, 0.7152, 0.0722));
         float3 bounce = spill.tint.rgb * response.x * 8.0 * mix(scene, float3(gray), 0.62);
@@ -149,8 +176,14 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     surface = mix(surface, float3(0.50, 0.86, 1.0), 0.77 * response.y);
     float3 result = mix(surface, shell.rgb, shell.a);
     // Reduce scattering at existing bright lights using remaining headroom.
-    result += glow * (1 - result);
-    return float4(encodeSDR(mix(scene, result, optics.y * visibility)), 1);
+    result += glow * (1 - result) * (1.0 - 0.85 * contact);
+    // Fixed, zero-mean sub-code dither on the synthetic display only. No
+    // temporal seed or sampled camera details can swim through the shell.
+    float2 pixel = in.position.xy;
+    float grain = fract(52.982 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
+    float amount = shell.a * visibility * optics.y * (1.0 / 255.0);
+    float3 encoded = encodeSDR(mix(scene, result, optics.y * visibility));
+    return float4(saturate(encoded + grain * amount), 1);
 }
 
 // A vertical half-plane strip projects to a triangle whose third vertex is

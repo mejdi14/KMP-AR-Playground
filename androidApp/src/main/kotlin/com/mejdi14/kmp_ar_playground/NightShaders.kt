@@ -336,7 +336,7 @@ in vec2 uv;
 uniform sampler2D camera, building, tight, wide, roof;
 uniform bool hasRoof;
 uniform vec4 optics, tint;
-uniform mat3 wall, road;
+uniform mat3 wall, road, footprint;
 uniform vec4 wallResponse, roadResponse;
 
 vec2 response(vec3 ndc, mat3 projection, vec4 gain) {
@@ -358,14 +358,41 @@ vec3 composite(vec3 rgb) {
     vec4 shell = energy(building, uv);
     vec3 glow = vec3(0.);
     if (optics.x > 0.) {
-        glow = mix(energy(tight, uv).rgb, energy(wide, uv).rgb, 0.46) * (0.18 * optics.x);
+        // The soft outer lobe comes from the low-resolution shell only.
+        // Leave the camera out of the scatter and avoid a hard bloom boundary.
+        vec3 scatter = energy(wide, uv).rgb;
+        if (optics.w > 0.0) {
+            vec2 d = 0.78 / vec2(textureSize(wide, 0));
+            vec3 halo = energy(wide, uv + d).rgb + energy(wide, uv - d).rgb
+                + energy(wide, uv + vec2(d.x, -d.y)).rgb + energy(wide, uv + vec2(-d.x, d.y)).rgb;
+            scatter = mix(scatter, halo * 0.25, 0.58);
+        }
+        glow = mix(energy(tight, uv).rgb, scatter, 0.63) * (0.25 * optics.x);
     }
-    vec2 spill = vec2(0.);
-    if (tint.w > 0. && shell.a == 0.) {
-        vec3 ndc = vec3(uv * 2. - 1., 1.);
-        spill = max(response(ndc, wall, wallResponse), response(ndc, road, roadResponse));
+    float contact = 0.0;
+    vec2 spill = vec2(0.0);
+    if (tint.w > 0.0 && shell.a == 0.0) {
+        vec3 ndc = vec3(uv * 2.0 - 1.0, 1.0);
+        vec2 wallLight = response(ndc, wall, wallResponse);
+        vec2 ground = response(ndc, road, roadResponse);
+        // Keep deep gaps and luminous windows intact. Only the user's
+        // pavement region can receive a contact shadow or grazing reflection.
         float value = max(max(rgb.r, rgb.g), rgb.b);
-        spill.x *= smoothstep(0.026, 0.11, value) * (1. - smoothstep(0.38, 0.77, value));
+        float receiver = smoothstep(0.026, 0.11, value) * (1.0 - smoothstep(0.38, 0.77, value));
+        if (ground.x > 0.0) {
+            vec3 foot = footprint * ndc;
+            if (foot.z > 0.000001) {
+                vec2 local = foot.xy / foot.z;
+                float radius = length(local);
+                float penumbra = 1.0 - smoothstep(0.91, 1.34, radius);
+                contact = penumbra * receiver * saturate(ground.x * 2.5) * (tint.w - 1.0);
+                float streak = 1.0 / (1.0 + 2.8 * local.x * local.x);
+                ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
+            }
+        }
+        wallLight.x *= 1.18;
+        spill = max(wallLight, ground);
+        spill.x *= receiver;
     }
     if (shell.a == 0. && !any(greaterThan(glow, vec3(0.))) && spill == vec2(0.)) return rgb;
 
@@ -378,13 +405,13 @@ vec3 composite(vec3 rgb) {
                       + energy(building, uv + vec2(-d.x, d.y)) + energy(building, uv + vec2(d.x, -d.y));
             shell.rgb = mix(shell.rgb, soft.rgb / max(0.001, soft.a), 0.55);
         }
-        vec3 radiance = shell.rgb * 1.30 + vec3(0.009, 0.014, 0.025) * optics.z;
+        vec3 radiance = shell.rgb * 1.30 + vec3(0.014, 0.017, 0.026) * optics.z;
         vec3 excess = max(radiance - 0.68, 0.);
         shell.rgb = min(radiance, 0.68) + excess / (1. + excess / 0.32);
     }
 
     vec3 scene = linearRGB(rgb);
-    vec3 lit = scene;
+    vec3 lit = scene * (1.0 - 0.78 * contact);
     if (spill.x > 0.) {
         float gray = dot(scene, vec3(0.2126, 0.7152, 0.0722));
         vec3 bounce = tint.rgb * spill.x * 8.0 * mix(scene, vec3(gray), 0.62);
@@ -392,9 +419,15 @@ vec3 composite(vec3 rgb) {
     }
     lit = mix(lit, vec3(0.50, 0.86, 1.), 0.77 * spill.y);
     vec3 result = mix(lit, shell.rgb, shell.a);
-    result += glow * (1. - result);
+    result += glow * (1. - result) * (1.0 - 0.85 * contact);
     vec3 v = mix(scene, result, optics.y * visibility);
-    return mix(1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, 12.92 * v, lessThanEqual(v, vec3(0.0031308)));
+    // Fixed, zero-mean sub-code dither on the synthetic display only. No
+    // temporal seed or sampled camera details can swim through the shell.
+    vec2 pixel = vec2(gl_FragCoord.x, float(textureSize(camera, 0).y) - gl_FragCoord.y);
+    float grain = fract(52.982 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5;
+    float amount = shell.a * visibility * optics.y * (1.0 / 255.0);
+    vec3 encoded = mix(1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, 12.92 * v, lessThanEqual(v, vec3(0.0031308)));
+    return clamp(encoded + grain * amount, 0.0, 1.0);
 }
 void main() {
     outputColor = vec4(composite(texelFetch(camera, ivec2(gl_FragCoord.xy), 0).rgb), 1.);
