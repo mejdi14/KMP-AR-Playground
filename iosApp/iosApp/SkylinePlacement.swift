@@ -69,6 +69,42 @@ extension CameraSnapshot {
 final class SkylinePlacement: ObservableObject {
     private let experience = NightSphereExperience()
     @Published private(set) var sphere: SphereInstance?
+    @Published private(set) var spill = SpillLighting()
+
+    func editLighting(_ surface: SpillSurface?) {
+        guard mode == .locked || surface == nil else { return }
+        spill.editing = surface
+    }
+
+    var selectedRegion: SpillRegion? {
+        spill.editing.flatMap { experience.recipient(surface: $0) }
+    }
+
+    func markRecipient(_ selection: SpherePlacement) {
+        guard let surface = spill.editing,
+              experience.markRecipient(surface: surface, selection: selection) else { return }
+        refreshLighting()
+    }
+
+    func updateRegion(_ region: SpillRegion?) {
+        guard let surface = spill.editing, experience.setRecipient(surface: surface, region: region) else { return }
+        refreshLighting()
+    }
+
+    func setStrengths(spill: Double, bloom: Double) {
+        guard mode == .locked, let revised = NightSphereSettings.companion.create(
+            bloomStrength: bloom, spillStrength: spill, reducedMotion: settings.reducedMotion
+        ) else { return }
+        experience.settings = revised
+        self.spill.strength = Float(spill)
+    }
+
+    private func refreshLighting() {
+        spill = SpillLighting(facade: experience.recipient(surface: .facade).map(SpillPatch.init),
+                              pavement: experience.recipient(surface: .pavement).map(SpillPatch.init),
+                              strength: Float(settings.spillStrength), editing: spill.editing)
+    }
+
     var settings: NightSphereSettings { experience.settings }
     var mode: InteractionMode { experience.mode }
     var tracking: TrackingStatus { experience.tracking }
@@ -78,6 +114,7 @@ final class SkylinePlacement: ObservableObject {
         guard tracking != status else { return }
         objectWillChange.send()
         experience.updateTracking(status: status)
+        if mode != .locked && spill.editing != nil { editLighting(nil) }
         if mode == .scanning { _ = experience.beginAiming() }
     }
 
@@ -101,7 +138,10 @@ final class SkylinePlacement: ObservableObject {
     }
 
     func beginAdjusting() {
-        if experience.beginAdjusting() { refresh() }
+        if experience.beginAdjusting() {
+            if spill.editing != nil { editLighting(nil) }
+            refresh()
+        }
     }
 
     func cancel() {
@@ -111,6 +151,7 @@ final class SkylinePlacement: ObservableObject {
     func reset() {
         guard experience.beginReset() else { return }
         _ = experience.finishReset()
+        spill = SpillLighting()
         refresh()
     }
 

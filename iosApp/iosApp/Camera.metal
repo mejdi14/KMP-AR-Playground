@@ -58,13 +58,39 @@ static float3 encodeSDR(float3 v) {
     return select(1.055 * powr(v, float3(1.0 / 2.4)) - 0.055, 12.92 * v, v <= 0.0031308);
 }
 
+struct ProjectedPatch {
+    float3x3 inverse;
+    float4 response; // gradient toward sphere, distance gain, editor enabled
+};
+struct SpillLighting {
+    ProjectedPatch facade;
+    ProjectedPatch pavement;
+    float4 tint;
+};
+
+static float2 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
+    if (patch.response.z == 0) return 0;
+    float3 local = patch.inverse * ndc;
+    if (local.z <= 0) return 0;
+    float2 p = local.xy / local.z;
+    // Soft rectangular boundary with rounded corners. The slope reaches
+    // zero at both ends of the feather, even when two patches overlap.
+    float2 q = p * p;
+    float radius4 = dot(q, q);
+    float weight = 1 - smoothstep(0.015, 1.0, radius4);
+    float facing = clamp(0.76 + 0.32 * dot(p, patch.response.xy), 0.35, 1.0);
+    float guide = patch.response.w * (1 - smoothstep(0.02, 0.12, abs(radius4 - 1)));
+    return float2(weight * facing * patch.response.z, guide);
+}
+
 fragment float4 opticalComposite(CameraVertex in [[stage_in]],
                                  texture2d<float> luma [[texture(0)]],
                                  texture2d<float> chroma [[texture(1)]],
                                  texture2d<float> building [[texture(2)]],
                                  texture2d<float> tight [[texture(3)]],
                                  texture2d<float> wide [[texture(4)]],
-                                 constant float4 &optics [[buffer(0)]]) {
+                                 constant float4 &optics [[buffer(0)]],
+                                 constant SpillLighting &spill [[buffer(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     const float3 rgb = cameraRGB(in, luma, chroma);
     const float2 texel = 1.0 / float2(building.get_width(), building.get_height());
@@ -74,7 +100,15 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     if (optics.x > 0) {
         glow = mix(tight.sample(s, uv).rgb, wide.sample(s, uv).rgb, 0.46) * (0.18 * optics.x);
     }
-    if (shell.a == 0 && !any(glow > 0)) return float4(rgb, 1);
+    float2 response = 0;
+    if (spill.tint.w > 0 && shell.a < 1) {
+        float3 ndc = float3(uv * float2(2, -2) + float2(-1, 1), 1);
+        response = max(patchResponse(ndc, spill.facade), patchResponse(ndc, spill.pavement));
+        // Exclude deep shadows and luminous windows, including saturated signs.
+        float value = max3(rgb.r, rgb.g, rgb.b);
+        response.x *= smoothstep(0.026, 0.11, value) * (1 - smoothstep(0.38, 0.77, value));
+    }
+    if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(rgb, 1);
 
     if (shell.a > 0) {
         // Normalize the kernel by coverage. Keep the opaque building edge
@@ -94,7 +128,16 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     }
 
     const float3 scene = linearCamera(rgb);
-    float3 result = mix(scene, shell.rgb, shell.a);
+    // Estimate reflectance from the local camera pixel. Keep shadow detail
+    // and surface grain instead of adding a constant colored veil.
+    float3 surface = scene;
+    if (response.x > 0) {
+        float gray = dot(scene, float3(0.2126, 0.7152, 0.0722));
+        float3 bounce = spill.tint.rgb * response.x * 8.0 * mix(scene, float3(gray), 0.62);
+        surface += (1 - scene) * bounce / (1 + bounce);
+    }
+    surface = mix(surface, float3(0.50, 0.86, 1.0), 0.77 * response.y);
+    float3 result = mix(surface, shell.rgb, shell.a);
     // Reduce scattering at existing bright lights using remaining headroom.
     result += glow * (1 - result);
     return float4(encodeSDR(mix(scene, result, optics.y)), 1);

@@ -12,6 +12,7 @@ struct SphereUniforms {
     float4 material; // attenuated emission, cut height, plinth height, reserved
     float3x3 face; // building-local direction to animated face basis
     float4 eyes; // left and right openness, arch, opacity
+    float4 palette; // mean linear RGB cue shared with the camera composite
 };
 
 vertex SphereVertex sphereVertex(uint index [[vertex_id]],
@@ -22,15 +23,21 @@ vertex SphereVertex sphereVertex(uint index [[vertex_id]],
 }
 
 // Directions in the original placement basis. No azimuth unwrap or UV pole.
-static float3 displayColor(float3 n, float cut) {
+static float3 displayColor(float3 n, float cut, float3 palette) {
     const float height = saturate((n.y - cut) / (1 - cut));
     const float3 crown = float3(0.008, 0.145, 1.0);
     const float3 waist = float3(0.015, 0.62, 1.0);
     const float3 edge = float3(0.56, 1.0, 1.0);
-    const float3 blue = mix(waist, crown, smoothstep(0.28, 1.0, height));
-    const float3 gradient = mix(blue, edge, powr(1 - saturate(height * 2.45), 1.65));
+    const float3 mid = mix(waist, crown, smoothstep(0.28, 1.0, height));
+    const float3 gradient = mix(mid, edge, powr(1 - saturate(height * 2.45), 1.65));
     const float sheen = powr(saturate(dot(n, normalize(float3(-0.25, 0.68, 0.70)))), 14.0);
-    return gradient + float3(0.082, 0.185, 0.035) * sheen;
+    // Retain the authored blue gradient. Other palettes modulate its
+    // luminance profile without tinting the whites of the eyes.
+    const float3 blue = gradient + float3(0.082, 0.185, 0.035) * sheen;
+    const float change = smoothstep(0.0, 0.3, distance(palette, float3(0.025, 0.29, 1)));
+    const float3 hue = sqrt(palette);
+    const float3 color = hue * (0.68 + 0.42 * blue.g) + 0.28 * blue.r + 0.12 * sheen;
+    return mix(blue, color, change);
 }
 
 static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) {
@@ -62,7 +69,7 @@ static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) 
     return mix(blue, color, u.eyes.w * step(0.7, dot(p.xz, axis)));
 }
 
-static float3 plinthColor(float3 p, float3 material) {
+static float3 plinthColor(float3 p, float3 material, float3 palette) {
     const float down = (material.y - p.y) / material.z;
     if (down > 0.9999) return float3(0.018, 0.024, 0.035);
     // Fade dark mullions before they become subpixel. Derivatives of the radial
@@ -74,12 +81,12 @@ static float3 plinthColor(float3 p, float3 material) {
     const float rim = 1 - smoothstep(0.03, 0.25, down);
     const float glass = smoothstep(0.28, 0.4, down) * (1 - smoothstep(0.76, 0.86, down));
     const float3 metal = float3(0.036, 0.045, 0.065) + 0.042 * rim;
-    const float3 bounce = float3(0.042, 0.145, 0.20) * (rim + 0.38 * glass * (1 - ribs));
+    const float3 bounce = 0.20 * sqrt(palette) * (rim + 0.38 * glass * (1 - ribs));
     return metal + bounce * material.x;
 }
 
 static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u) {
-    if (in.base > 0.5) return float4(plinthColor(in.local, u.material.xyz), u.viewer.w);
+    if (in.base > 0.5) return float4(plinthColor(in.local, u.material.xyz, u.palette.rgb), u.viewer.w);
 
     const float3 n = normalize(in.local);
     const float3 eye = normalize(u.viewer.xyz - in.local);
@@ -87,7 +94,7 @@ static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u) {
     const float3 housing = float3(0.018, 0.022, 0.035) + float3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
     const float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
-    const float3 lit = characterColor(displayColor(n, u.material.y), n, u) * falloff;
+    const float3 lit = characterColor(displayColor(n, u.material.y, u.palette.rgb), n, u) * falloff;
     return float4(mix(housing, lit, u.material.x), u.viewer.w);
 }
 

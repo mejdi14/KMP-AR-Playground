@@ -93,7 +93,7 @@ final class OpticalPass {
     func encode(image: CVPixelBuffer, cameraPass: CameraPass, camera: CameraSnapshot,
                 commands: MTLCommandBuffer, target: MTLRenderPassDescriptor,
                 sphere: SphereInstance?, display: SphereDisplay, visibility: Float,
-                bloomStrength: Float) throws {
+                bloomStrength: Float, spill: SpillLighting = SpillLighting()) throws {
         var pipeline: MTLRenderPipelineState?
         var layers: (MTLTexture, MTLTexture, MTLTexture)?
         var optics = SIMD4<Float>.zero
@@ -112,7 +112,9 @@ final class OpticalPass {
             throw SpherePass.Failure.resources
         }
         defer { encoder.endEncoding() }
-        if let layers {
+        if let layers, let sphere {
+            var lighting = spill.uniforms(camera: camera, sphere: sphere, display: display)
+            encoder.setFragmentBytes(&lighting, length: MemoryLayout.size(ofValue: lighting), index: 1)
             encoder.setFragmentBytes(&optics, length: MemoryLayout.size(ofValue: optics), index: 0)
             encoder.setFragmentTexture(layers.0, index: 2)
             encoder.setFragmentTexture(layers.1, index: 3)

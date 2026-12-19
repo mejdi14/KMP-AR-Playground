@@ -22,7 +22,7 @@ struct SkylinePlacementView<Camera: View>: View {
         ZStack {
             camera()
                 .overlay {
-                    if controlsAvailable && placement.mode == .aiming {
+                    if controlsAvailable && (placement.mode == .aiming || placement.spill.editing != nil) {
                         Image(systemName: "plus.viewfinder")
                             .font(.system(size: 46, weight: .light))
                             .foregroundStyle(.white)
@@ -53,7 +53,10 @@ struct SkylinePlacementView<Camera: View>: View {
             if mode != .locked && mode != .recovering { cleanView = false }
         }
         .onChange(of: controlsAvailable) { _, available in
-            if !available { confirmingReset = false }
+            if !available {
+                confirmingReset = false
+                if placement.spill.editing != nil { placement.editLighting(nil) }
+            }
         }
         .onChange(of: recalibrate != nil) { _, _ in confirmingReset = false }
         .confirmationDialog(recalibrate == nil ? "Reset placement?" : "Recalibrate tracking?",
@@ -89,7 +92,9 @@ struct SkylinePlacementView<Camera: View>: View {
                 panelContent(spacing: spacing).fixedSize(horizontal: false, vertical: true)
                 ScrollView { panelContent(spacing: spacing) }
             }
-            if placement.mode == .adjusting {
+            if placement.spill.editing != nil {
+                primary("Done", icon: "checkmark", id: "lighting.done") { placement.editLighting(nil) }
+            } else if placement.mode == .adjusting {
                 pairedActions {
                     primary("Lock", icon: "lock.fill", id: "lock", action: placement.lock)
                         .accessibilityLabel("Lock Placement")
@@ -127,13 +132,10 @@ struct SkylinePlacementView<Camera: View>: View {
                     guidance("Try a greater distance or a smaller diameter.")
                 }
             case .locked:
-                heading("Placement locked", icon: "lock.fill")
-                primary("Clean View", icon: "eye", id: "cleanView") { cleanView = true }
-                pairedActions {
-                    secondary("Unlock", id: "unlock", action: placement.beginAdjusting)
-                        .accessibilityHint("Lets you edit the size, distance and elevation.")
-                } secondary: {
-                    resetButton
+                if let surface = placement.spill.editing {
+                    lighting(surface)
+                } else {
+                    lockedActions
                 }
             case .recovering:
                 heading("Tracking paused", icon: "viewfinder")
@@ -150,6 +152,73 @@ struct SkylinePlacementView<Camera: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var lockedActions: some View {
+        heading("Placement locked", icon: "lock.fill")
+        primary("Clean View", icon: "eye", id: "cleanView") { cleanView = true }
+        pairedActions {
+            secondary("Unlock", id: "unlock", action: placement.beginAdjusting)
+                .accessibilityHint("Lets you edit the size, distance and elevation.")
+        } secondary: {
+            resetButton
+        }
+        secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+    }
+
+    @ViewBuilder private func lighting(_ surface: SpillSurface) -> some View {
+        heading("Local lighting", icon: "lightbulb")
+        Picker("Surface", selection: Binding(get: { surface }, set: { placement.editLighting($0) })) {
+            Text("Façade").tag(SpillSurface.facade)
+            Text("Pavement").tag(SpillSurface.pavement)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("placement.lighting.surface")
+        guidance("Tap the camera view to mark or move this area. Keep the outline inside the surface.")
+        secondary("Mark at Center", id: "lighting.mark", action: placeAtCenter)
+        if let region = placement.selectedRegion {
+            let limits = SpillRegion.companion
+            let angles = limits.MIN_DEGREES...limits.MAX_DEGREES
+            let depths = PlacementParameters.companion
+            lightingSlider("Width", "width", region.widthDegrees, angles, 0.5, "°") { width in
+                resize(width: width)
+            }
+            lightingSlider("Height", "height", region.heightDegrees, angles, 0.5, "°") { height in
+                resize(height: height)
+            }
+            lightingSlider("Distance", "distance", region.distanceMeters,
+                           depths.MIN_DISTANCE_METERS...depths.MAX_DISTANCE_METERS, 5, " m") { depth in
+                resize(depth: depth)
+            }
+            secondary("Clear Area", id: "lighting.clear") { placement.updateRegion(nil) }
+        }
+        lightingSlider("Spill", "spill", placement.settings.spillStrength * 100, 0...100, 1, "%") { value in
+            placement.setStrengths(spill: value / 100, bloom: placement.settings.bloomStrength)
+        }
+        lightingSlider("Bloom", "bloom", placement.settings.bloomStrength * 100, 0...100, 1, "%") { value in
+            placement.setStrengths(spill: placement.settings.spillStrength, bloom: value / 100)
+        }
+    }
+
+    private func resize(width: Double? = nil, height: Double? = nil, depth: Double? = nil) {
+        guard let region = placement.selectedRegion, let revised = region.adjusted(
+            distanceMeters: depth ?? region.distanceMeters, widthDegrees: width ?? region.widthDegrees,
+            heightDegrees: height ?? region.heightDegrees
+        ) else { return }
+        placement.updateRegion(revised)
+    }
+
+    private func lightingSlider(_ label: String, _ id: String, _ value: Double,
+                                _ range: ClosedRange<Double>, _ step: Double, _ unit: String,
+                                update: @escaping (Double) -> Void) -> some View {
+        let amount = value.formatted(.number.precision(.fractionLength(0...1))) + unit
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("\(label) · \(amount)").font(.subheadline.monospacedDigit()).accessibilityHidden(true)
+            Slider(value: Binding(get: { value }, set: update), in: range, step: step) { Text(label) }
+                .frame(minHeight: 44)
+                .accessibilityValue(amount)
+                .accessibilityIdentifier("placement.lighting.\(id)")
+        }
     }
 
     private var recalibrationButton: some View {

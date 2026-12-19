@@ -89,11 +89,18 @@ struct SphereMesh {
 
 /// Independent of tracking visibility. Zero emission still draws a solid building.
 struct SphereDisplay {
+    private static let blue = vector(DisplayPalette.companion.BLUE)
+    private static func vector(_ color: DisplayPalette) -> SIMD3<Float> {
+        [color.red, color.green, color.blue]
+    }
+
+    var palette = SphereDisplay.blue
     var emission: Float = 1
     var face = matrix_identity_float3x3
     var eyes = SIMD4<Float>.zero
 
-    init(emission: Float = 1) {
+    init(emission: Float = 1, palette: DisplayPalette? = nil) {
+        if let palette { self.palette = Self.vector(palette) }
         self.emission = emission
     }
 
@@ -172,7 +179,7 @@ final class SpherePass {
         // Mild atmospheric extinction for an extended luminous surface.
         var uniforms = (SIMD4(viewer.x, viewer.y, viewer.z, min(visibility, 1)),
                         SIMD4(emission * exp(-0.00012 * distance), cut, SphereMesh.baseHeight, 0),
-                        display.face, display.eyes)
+                        display.face, display.eyes, SIMD4(display.palette, 0))
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
         encoder.setDepthStencilState(depth)
         encoder.setFrontFacing(.counterClockwise)

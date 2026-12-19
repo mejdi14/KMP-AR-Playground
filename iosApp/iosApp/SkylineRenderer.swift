@@ -47,7 +47,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func place(at point: CGPoint) {
-        guard activity.rendering, placement.mode == .aiming, let view = surface,
+        guard activity.rendering, placement.mode == .aiming || placement.spill.editing != nil,
+              let view = surface,
               let orientation = orientation(of: view), let frame = session.currentFrame,
               case .normal = frame.camera.trackingState,
               let displayed, (0...0.2).contains(CACurrentMediaTime() - displayed.time),
@@ -56,7 +57,9 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
-        if placement.place(selection) {
+        if placement.spill.editing != nil {
+            placement.markRecipient(selection)
+        } else if placement.place(selection) {
             character.restart()
             invalidateDisplay()
         }
@@ -227,7 +230,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             if let sphere = placement.sphere {
                 character.update(timestampSeconds: camera.timestamp)
                 visible = sphere
-            } else {
+            }
+            if visible == nil || placement.spill.editing != nil {
                 // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
                 #if !targetEnvironment(simulator)
                 let selection = DisplayedCamera(camera: camera, orientation: orientation, bounds: view.bounds)
@@ -248,7 +252,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             try opticalPass.encode(image: frame.capturedImage, cameraPass: cameraPass, camera: camera,
                                    commands: commands, target: descriptor, sphere: visible,
                                    display: visible == nil ? SphereDisplay() : SphereDisplay(character: character),
-                                   visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength))
+                                   visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength),
+                                   spill: placement.spill)
         } catch {
             fail()
             return nil

@@ -72,7 +72,7 @@ xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,TrackingHealth}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SpherePass,SpillLighting,TrackingHealth}.swift \
   iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
 xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
   "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
@@ -130,9 +130,17 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,OpticalPass}.swift \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,SpillLighting,OpticalPass}.swift \
   iosApp/Tests/OpticalChecks.swift -o build/ios-baseline/optical-checks &&
 xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
 ```
 
 This checks all three tiers, the gradient, clipping, bright camera lights, blackout, half recovery, quarter-pixel pans, a large pan and an exact return. The optional final path prefixes the `.off`, `.high`, `.balanced`, `.zero`, `.dark` and `.pan` BGRA8 files. Inspect them using the FFmpeg command above. Verify the glow width, edge stability and lens match on a real night scene separately.
+
+## Local illumination
+
+Lock the sphere and open **Lighting**. Choose **Façade** or **Pavement**. Tap the surface or aim the reticle and use **Mark at Center**. A second tap moves only the selected area. Scroll to adjust width and height in degrees and estimated distance in meters. Keep the outline inside the surface, clear either area independently, or choose **Done** to hide the outline. Spill and bloom are independent percentage controls. Both areas start empty to protect the skyline. Reset clears them and retains strengths. Use the high or balanced optical tier to see these effects.
+
+Each area uses a tangent plane normal to its original selection ray, with up derived from gravity. Its initial range matches the sphere's placement distance. Changing range keeps the original angular size while changing parallax. The GPU projects both axes and center, then inverts their X/Y/W matrix to locate each camera pixel in the patch. It rejects negative depth, feathers the edges, favors the side nearest the sphere, and takes the stronger response where areas overlap. Camera brightness and color approximate reflectance. Deep shadows and bright signs are protected. This is a manual approximation. It cannot recognize sky inside a misplaced region or reconstruct a sloping street.
+
+The shared `DisplayPalette` supplies linear RGB. `SphereDisplay.palette` and `emission` drive the building and both patches in one frame. Blue is the live character default. The optical fixture above also writes `.blue`, `.violet`, `.amber` and `.blackout` BGRA8 files with the same marked synthetic wall and pavement at 65% spill. It checks protected pixels, existing texture, independent bloom, blackout, half visibility and a patch overlapping the opaque shell. A uniform background isolates the projected boundaries through yaw, roll, a 30 cm translation, a pan behind the camera and an exact return. The world-lock fixture checks the editing flow. On hardware, verify the outline follows real landmarks through rotation and a short step, including during tracking recovery, and tune the range before judging reflected color.

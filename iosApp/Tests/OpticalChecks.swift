@@ -40,13 +40,14 @@ struct OpticalChecks {
 
         func render(_ name: String? = nil, quality: OpticalPass.Quality = .high, yaw: Float = 0,
                     strength: Float = 0.35, visibility: Float = 1,
-                    display: SphereDisplay? = nil) throws -> [UInt32] {
+                    display: SphereDisplay? = nil, spill: SpillLighting = SpillLighting(),
+                    pose: CameraSnapshot? = nil, background: CVPixelBuffer? = nil) throws -> [UInt32] {
             pass.quality = quality
             let commands = queue.makeCommandBuffer()!
-            let camera = snapshot(yaw: yaw)
-            try pass.encode(image: image, cameraPass: cameraPass, camera: camera, commands: commands,
+            let camera = pose ?? snapshot(yaw: yaw)
+            try pass.encode(image: background ?? image, cameraPass: cameraPass, camera: camera, commands: commands,
                             target: target, sphere: sphere, display: display ?? opening,
-                            visibility: visibility, bloomStrength: strength)
+                            visibility: visibility, bloomStrength: strength, spill: spill)
             commands.commit()
             commands.waitUntilCompleted()
             precondition(commands.status == .completed)
@@ -114,10 +115,74 @@ struct OpticalChecks {
         precondition(abs(Int(peak[light] & 255) - Int(camera[light] & 255)) <= 1)
         print("Optics passed. Covered \(covered), blue clipping \(rawClipped) → \(clipped), bright eye samples \(whites).")
         print("Green gradient levels \(Set(gradient).count), near/far/sky \(lit[near]&255)/\(lit[far]&255)/\(camera[far]&255).")
+
+        let origin = WorldPoint.companion.create(xMeters: 0, yMeters: 0, zMeters: 0)!
+        func patch(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> SpillPatch {
+            let center = WorldPoint.companion.create(xMeters: (x - 960) / 2.4, yMeters: (540 - y) / 2.4,
+                                                     zMeters: -500)!
+            return SpillPatch(SpillRegion.companion.create(origin: origin, center: center,
+                                                          widthDegrees: w, heightDegrees: h)!)
+        }
+        let wall = patch(620, 600, 13, 6)
+        let road = patch(960, 820, 23, 6)
+        let spill = SpillLighting(facade: wall, pavement: road, strength: 0.65)
+        let blue = try render("blue", spill: spill)
+        let violet = try render("violet", display: SphereDisplay(palette: DisplayPalette.companion.VIOLET),
+                                spill: spill)
+        let amber = try render("amber", display: SphereDisplay(palette: DisplayPalette.companion.AMBER),
+                               spill: spill)
+        let blackout = try render("blackout", display: SphereDisplay(emission: 0), spill: spill)
+        let half = try render(visibility: 0.5, spill: spill)
+        let noBloom = try render(strength: 0, spill: spill)
+        let dim = try render(display: SphereDisplay(emission: 0.45), spill: spill)
+        precondition(blackout == dark)
+        for i in [600 * width + 620, 820 * width + 960] {
+            let base = lit[i] & 255
+            let b = blue[i] & 255
+            let v = (violet[i] >> 16) & 255
+            let a = (amber[i] >> 16) & 255
+            precondition(b > base + 15 && a > base + 15 && v > base + 8)
+            precondition(b > (blue[i] >> 16) & 255 && a > amber[i] & 255 && v < violet[i] & 255)
+            precondition(half[i] & 255 > base && half[i] & 255 < b && noBloom[i] == blue[i])
+            precondition(dim[i] & 255 > base && dim[i] & 255 < b)
+            print("Spill sample \(i): base \(base), blue B \(b), violet R \(v), amber R \(a).")
+        }
+        // Sky, distant building, bright lights and black gaps within each area.
+        for i in [35 * width + 770, 590 * width + 330, 615 * width + 620,
+                  800 * width + 960, 630 * width + 620, 840 * width + 960] {
+            for frame in [blue, violet, amber, blackout] { precondition(frame[i] == camera[i]) }
+        }
+        precondition(blue[601 * width + 620] & 255 > blue[600 * width + 620] & 255)
+        let overlap = SpillLighting(facade: patch(960, 540, 16, 16), strength: 1)
+        let overShell = try render(spill: overlap)
+        for i in camera.indices where noGlow[i] != camera[i] { precondition(overShell[i] == lit[i]) }
+        // Isolate a moving wall over uniform gray. Check both sides of each
+        // projected axis at the center, inside the feather and past its limit.
+        let gray = testImage(uniform: true)
+        let wallOnly = SpillLighting(facade: wall, strength: 1)
+        let home = try render(strength: 0, spill: wallOnly, background: gray)
+        for pose in [snapshot(yaw: 0.17, roll: 0.37), snapshot(yaw: -0.10, roll: -0.45, lateral: 0.30)] {
+            let rotated = try render(strength: 0, spill: wallOnly, pose: pose, background: gray)
+            for axis in [wall.right, wall.up] {
+                for offset: Float in [-1.04, -0.65, 0, 0.65, 1.04] {
+                    let p = pose.projection * pose.view * SIMD4(wall.center + offset * axis, 1)
+                    let x = Int((1 + p.x / p.w) * 960), y = Int((1 - p.y / p.w) * 540)
+                    let value = rotated[y * width + x] & 255
+                    precondition(abs(offset) < 1 ? value > 60 : value == 48)
+                }
+            }
+        }
+        let behind = try render(yaw: .pi, strength: 0, spill: wallOnly, background: gray)
+        precondition(behind.allSatisfy { $0 & 255 == 48 })
+        let returned = try render(strength: 0, spill: wallOnly, background: gray)
+        precondition(returned == home)
+        print("Spill passed. Palette, power, texture, protected pixels, shell coverage, roll, yaw and return.")
     }
 
-    static func snapshot(yaw: Float) -> CameraSnapshot {
-        let view = simd_float4x4(simd_quatf(angle: -yaw, axis: [0, 1, 0]))
+    static func snapshot(yaw: Float, roll: Float = 0, lateral: Float = 0) -> CameraSnapshot {
+        var view = simd_float4x4(simd_quatf(angle: -roll, axis: [0, 0, 1]) *
+                                 simd_quatf(angle: -yaw, axis: [0, 1, 0]))
+        view.columns.3 = view * SIMD4(-lateral, 0, 0, 1)
         let near = Float(CameraSnapshot.near), far = Float(CameraSnapshot.far)
         var p = simd_float4x4(diagonal: [1200/960, 1200/540, far / (near - far), 0])
         p.columns.2.w = -1
@@ -126,7 +191,7 @@ struct OpticalChecks {
                               view: view, projection: p, imageToDisplay: .identity)
     }
 
-    static func testImage() -> CVPixelBuffer {
+    static func testImage(uniform: Bool = false) -> CVPixelBuffer {
         let options: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
                                        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
         var image: CVPixelBuffer?
@@ -141,7 +206,20 @@ struct OpticalChecks {
             for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, plane) {
                 for x in 0..<width {
                     let light = abs(y - 550) < 4 && (abs(x - 1160) < 5 || abs(x - 960) < 5)
-                    bytes[y * stride + x] = plane == 0 ? (light ? 248 : UInt8(8 + y / 64)) : 128
+                    var value: UInt8 = light ? 248 : UInt8(8 + y / 64)
+                    if (430...790).contains(x) && (510...690).contains(y) {
+                        value = y % 20 < 8 ? 39 : 25
+                        if x % 48 < 4 || y % 20 == 1 { value = 66 }
+                        if abs(y - 615) < 3 && x % 100 < 26 { value = 246 }
+                        if abs(y - 630) < 3 { value = 0 }
+                    } else if (680...1260).contains(x) && (720...920).contains(y) {
+                        value = UInt8(35 + (x * 53 + y * 31) % 12)
+                        if abs(y - 800) < 3 && x % 60 < 10 { value = 248 }
+                        if abs(y - 840) < 3 { value = 0 }
+                    } else if (260...385).contains(x) && (365...700).contains(y) {
+                        value = (x % 18 < 5 && y % 19 < 6) ? 92 : 21
+                    }
+                    bytes[y * stride + x] = plane == 0 ? (uniform ? 48 : value) : 128
                 }
             }
         }

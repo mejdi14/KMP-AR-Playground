@@ -64,6 +64,31 @@ class NightSphereExperience {
     var style = NightSphereStyle.BLUE_CHARACTER
     var settings = NightSphereSettings.DEFAULT
 
+    private val recipients = mutableMapOf<SpillSurface, SpillRegion>()
+
+    fun recipient(surface: SpillSurface): SpillRegion? = recipients[surface]
+
+    /** Use a fresh displayed-camera tap, independent of the locked building's center. */
+    fun markRecipient(surface: SpillSurface, selection: SpherePlacement): Boolean {
+        if (mode != InteractionMode.LOCKED) return false
+        val previous = recipient(surface)
+        val facade = surface == SpillSurface.FACADE
+        val region = SpillRegion.create(
+            selection.origin, selection.center,
+            previous?.widthDegrees ?: if (facade) 13.0 else 21.0,
+            previous?.heightDegrees ?: if (facade) 6.0 else 5.0,
+        ) ?: return false
+        val depth = previous?.distanceMeters ?: placement!!.parameters.distanceMeters
+        val adjusted = region.adjusted(depth, region.widthDegrees, region.heightDegrees) ?: return false
+        return setRecipient(surface, adjusted)
+    }
+
+    fun setRecipient(surface: SpillSurface, region: SpillRegion?): Boolean {
+        if (mode != InteractionMode.LOCKED) return false
+        if (region == null) recipients.remove(surface) else recipients[surface] = region
+        return true
+    }
+
     fun updateTracking(status: TrackingStatus) {
         if (activeMode != InteractionMode.RESETTING) tracking = status
     }
@@ -118,6 +143,7 @@ class NightSphereExperience {
     /** Discards the placement before the native host resets tracking. */
     fun beginReset(): Boolean {
         if (activeMode == InteractionMode.RESETTING) return false
+        recipients.clear()
         activeMode = InteractionMode.RESETTING
         placement = null
         placementBeforeAdjustment = null

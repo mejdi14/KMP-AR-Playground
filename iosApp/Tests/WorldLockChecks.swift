@@ -55,9 +55,24 @@ struct WorldLockChecks {
         let fixed = controller.sphere!
         controller.lock()
         precondition(controller.mode == .locked && !controller.place(select(.zero)!))
+        controller.markRecipient(select(.zero)!)
+        precondition(controller.spill.facade == nil)
+        controller.editLighting(.facade)
+        controller.markRecipient(select(.zero)!)
+        precondition(controller.spill.facade != nil && controller.sphere == fixed)
+        controller.setStrengths(spill: 0.88, bloom: 0.13)
+        controller.setStrengths(spill: .nan, bloom: 0.8)
+        precondition(controller.spill.strength == 0.88 && controller.settings.bloomStrength == 0.13)
+        controller.editLighting(.pavement)
+        precondition(controller.selectedRegion == nil)
+        controller.markRecipient(select()!)
+        precondition(controller.spill.pavement != nil && controller.sphere == fixed)
+        controller.updateRegion(nil)
+        precondition(controller.spill.pavement == nil && controller.spill.facade != nil)
         let distance = PlacementAdjustment.distance.updating(controller.parameters!, to: 625)!
         precondition(!controller.adjust(distance))
         controller.beginAdjusting()
+        precondition(controller.spill.editing == nil)
         let tooClose = PlacementAdjustment.distance.updating(controller.parameters!, to: 25)!
         precondition(!controller.adjust(tooClose) && controller.sphere == fixed)
         precondition(controller.adjust(distance))
@@ -120,6 +135,7 @@ struct WorldLockChecks {
             precondition(peak <= 1 && error <= 1, "pose \(index), center \(peak), silhouette \(error)")
         }
         controller.reset()
+        precondition(controller.spill.facade == nil && controller.settings.spillStrength == 0.88)
         precondition(controller.sphere == nil && controller.mode == .scanning)
         controller.updateTracking(.tracking)
         precondition(controller.mode == .aiming && controller.place(selection))
