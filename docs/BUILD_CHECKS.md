@@ -62,23 +62,26 @@ The check creates an in-memory 1920 × 1440 two-plane pixel buffer, uses the pro
 
 The camera pass expects [ARKit full-range YCbCr](https://developer.apple.com/documentation/arkit/arframe/capturedimage) and writes display-encoded RGB into a BGRA8Unorm drawable. Geometry should use the same `CameraSnapshot` and depth attachment. To check compilation for device hardware, repeat the unsigned Xcode command with `-destination 'generic/platform=iOS'`.
 
-## iOS world-lock check
+## iOS world-lock and visual replay
 
 On Apple silicon, build the iOS simulator app above, boot one iOS simulator, and run from the repository root.
 
 ```sh
-mkdir -p build/ios-baseline
-xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios18.2-simulator \
-  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
-  -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,CameraPass,SkylinePlacement,SkylinePlacementView,SkylinePresetStore,SpherePass,SpillLighting,RoofMask,TrackingHealth,LandmarkRegistration}.swift \
-  iosApp/Tests/WorldLockChecks.swift -o build/ios-baseline/world-lock
-xcrun simctl spawn booted "$PWD/build/ios-baseline/world-lock" \
-  "$PWD/iosApp/iosApp/Sphere.metal" "$PWD/build/ios-baseline/first-frame.bgra"
+SIMCTL_CHILD_MTL_DEBUG_LAYER=1 iosApp/Tests/replay.sh
 ```
 
-The optional last path receives a 1920 × 1080 BGRA8 render of the initial pose. The check runs the Swift tap conversion, the shared placement flow including the control parameter updates, and the Metal pass. It verifies canceling the first placement, restoring a previous lock, refusing placement changes while locked, rejecting invalid adjustments and placing again after reset. It compares projected world centers, analytic shell tangents and projected base bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
+This compiles and runs both the world-lock and optical checks against the production shaders. Set `SIMULATOR_UDID` if more than one simulator is booted. The runner passes `Sphere.metal`, the `first-frame.bgra` output path and `fixtures/skyline-replay.json` to the world-lock executable, in that order. All output stays under ignored `build/skyline-replay/`. With FFmpeg installed, open `review.png` for 16 native-resolution crops. Read each row left to right.
+
+| Row | Contents |
+| --- | --- |
+| 1 | Unfiltered opening, gaze and blink, then the composited stepped roof |
+| 2 | Visor and spin at 11, 19, 26.75 and 28 s |
+| 3 | Forms at 31, 35, 39 and 43 s |
+| 4 | Return to blue, fade, dark loop and wake at 54, 59, 60 and 60.7 s |
+
+Both platforms can replay [the ten synthetic poses](../fixtures/skyline-replay.json) with the [shared conventions](COORDINATES.md). Use top-left drawable pixel intrinsics, monotonic seconds, world position in meters and camera-to-world quaternion `xyzw`. Place once at `tap` on frame one. The independent double-precision reference used a normalized pinhole ray and a 0.3 rad Y rotation for a fixed center of (−51.071069, 23.792165, −499.652775) m. For each pose subtract its position, undo the rotation and apply the pinhole equations. Compare with the stored `center` even outside the viewport. The behind-camera frame has a null center. Both away frames must be empty and the unanimated return must be byte-identical to the initial frame.
+
+The check runs the Swift tap conversion, the shared placement flow including the control parameter updates, and the Metal pass. It verifies canceling the first placement, restoring a previous lock, refusing placement changes while locked, rejecting invalid adjustments and placing again after reset. It compares projected world centers, analytic shell tangents and projected base bounds with a 1 px tolerance through shake, yaw, roll, a 30 cm lateral move, a pan out of view and a return. It uses synthetic calibration. The iPhone presentation callback, live camera agreement and drift relative to real landmarks still require device tests.
 
 The same command saves `first-frame.above.bgra`, `first-frame.below.bgra` and `first-frame.blackout.bgra` beside the initial frame. Inspect the continuous curved gradient, top edge of the projecting lip and closed underside. The check samples the blue crown, cyan edge and recessed facade, verifies opaque blackout coverage and tests uniform half-opacity during recovery from three elevations.
 
@@ -99,7 +102,7 @@ The world-lock command also compares the animated shell against the unlit silhou
 | `.squint.bgra` | 5.20 | Tilt and unequal squint |
 | `.turn.bgra` | 6.70 | Far eye hidden behind the curved shell |
 
-For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video_size 1920x1080 -loop 0 build/ios-baseline/first-frame.open.bgra` if FFmpeg is installed. On hardware, watch the full cycle while panning and after an interruption. Only the expression should rotate in the building's frame. Confirm that adjusting or locking the placement keeps the animation running.
+For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video_size 1920x1080 -loop 0 build/skyline-replay/first-frame.open.bgra` if FFmpeg is installed. On hardware, watch the full cycle while panning and after an interruption. Only the expression should rotate in the building's frame. Confirm that adjusting or locking the placement keeps the animation running.
 
 ## iOS placement controls
 
@@ -123,7 +126,7 @@ The camera uses full-range BT.601 conversion and treats the resulting SDR values
 
 The default `-SkylineOptics high` uses 1/8 and 1/32 scale bloom. `-SkylineOptics balanced` uses 1/8 and 1/16 and skips lens softness. `-SkylineOptics off` draws the unfiltered building directly for comparison. Shared bloom strength zero bypasses the pyramid while retaining highlight rolloff. Tracked textures are reused on one queue and resized with the depth target. Profile the actual cost on iPhone.
 
-After the simulator build with one simulator booted, run the production Metal passes on a synthetic 1920 × 1080 camera.
+The replay script runs the production Metal passes on a synthetic 1920 × 1080 camera with an `optical` output prefix. To run just those passes after the simulator build with one simulator booted, use the following command.
 
 ```sh
 xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator \

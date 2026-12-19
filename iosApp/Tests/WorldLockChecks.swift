@@ -12,8 +12,46 @@ struct WorldLockChecks {
     static let tap = CGPoint(x: 392, y: 156)
     static let home = SIMD3<Float>(2, 1, -3)
 
+    // Shared with Android. Camera-to-world orientation, top-left pixel coordinates.
+    private struct Replay: Decodable {
+        struct Frame: Decodable {
+            let name: String
+            let seconds: Double
+            let position: SIMD3<Float>
+            let xyzw: SIMD4<Float>
+            let center: SIMD2<Float>?
+        }
+        let width, height: Int
+        let fx, fy, cx, cy: Double
+        let tap: SIMD2<Double>
+        let distanceMeters, diameterMeters: Double
+        let frames: [Frame]
+
+        func snapshot(_ frame: Frame) -> CameraSnapshot {
+            var pose = simd_float4x4(simd_quatf(vector: frame.xyzw))
+            pose.columns.3 = SIMD4(frame.position, 1)
+            let near = Float(CameraSnapshot.near), far = Float(CameraSnapshot.far)
+            let w = Double(width), h = Double(height)
+            var p = simd_float4x4(diagonal: [Float(2 * fx / w), Float(2 * fy / h), far / (near - far), 0])
+            p.columns.2.x = Float(1 - 2 * cx / w)
+            p.columns.2.y = Float(2 * cy / h - 1)
+            p.columns.2.w = -1
+            p.columns.3.z = near * p.columns.2.z
+            return CameraSnapshot(timestamp: frame.seconds, viewport: CGSize(width: width, height: height),
+                                  view: pose.inverse, projection: p, imageToDisplay: .identity)
+        }
+    }
+
     @MainActor static func main() throws {
-        let start = snapshot()
+        guard CommandLine.arguments.count == 4 else {
+            print("Usage: world-lock Sphere.metal first-frame.bgra skyline-replay.json")
+            exit(2)
+        }
+        let url = URL(fileURLWithPath: CommandLine.arguments[3])
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: url))
+        let start = replay.snapshot(replay.frames[0])
+        precondition(start.viewport == size && replay.frames[0].position == home)
+        precondition(replay.tap == SIMD2(tap.x * 3, tap.y * 3))
         let display = DisplayedCamera(camera: start, orientation: .landscapeLeft, bounds: bounds)
         func select(_ point: CGPoint = tap, _ orientation: UIInterfaceOrientation = .landscapeLeft,
                     _ rect: CGRect = bounds, _ viewport: CGSize = size, _ timestamp: Double = 1.03)
@@ -58,7 +96,8 @@ struct WorldLockChecks {
         precondition(controller.mode == .aiming && controller.place(selection))
         precondition(changes == 2)
         precondition(controller.mode == .adjusting)
-        precondition(controller.parameters!.diameterMeters == 160 && controller.parameters!.distanceMeters == 500)
+        precondition(controller.parameters!.diameterMeters == replay.diameterMeters &&
+                     controller.parameters!.distanceMeters == replay.distanceMeters)
         controller.cancel()
         precondition(controller.mode == .aiming && controller.sphere == nil)
         precondition(controller.place(selection))
@@ -160,37 +199,46 @@ struct WorldLockChecks {
         try checkCharacter(pass, queue)
         var peak: Float = 0
         var silhouettePeak = 0.0
-        let sequence = [
-            start, snapshot(yaw: 0.005, roll: -0.003, translation: [0.01, 0.02, 0]),
-            snapshot(yaw: -0.012, roll: 0.007, translation: [-0.01, -0.015, 0.02]),
-            snapshot(yaw: 0.24), snapshot(roll: -0.4), snapshot(translation: [0.30, 0, 0]),
-            snapshot(yaw: 1.2), snapshot(yaw: .pi), start
-        ]
-        for (index, camera) in sequence.enumerated() {
+        var initial = [UInt32]()
+        var health = TrackingHealth(now: 0)
+        for (index, frame) in replay.frames.enumerated() {
+            let camera = replay.snapshot(frame)
+            precondition(health.accepts(camera.timestamp, now: frame.seconds))
+            health.receive(.normal, camera: camera, now: frame.seconds)
+            precondition(health.poll(now: frame.seconds).reason == .normal)
             let sphere = controller.sphere!
-            precondition(sphere == fixed)
+            precondition(controller.mode == .locked && sphere == fixed)
             let pixels = render(pass, queue, camera, sphere)
-            if index == 0, CommandLine.arguments.count > 2 {
+            if index == 0 {
+                initial = pixels
                 try pixels.withUnsafeBytes { bytes in
                     try Data(bytes).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
                 }
             }
+            if index == replay.frames.count - 1 {
+                precondition(pixels == initial, "Pan return changed the unanimated frame")
+            }
+
             let clip = sphere.clipTransform(camera: camera) * SIMD4<Float>(0, 0, 0, 1)
-            guard let projection = camera.placementCamera!.projectSphere(placement: selection),
-                  projection.center.inViewport else {
-                precondition(index == 6 || index == 7)
-                precondition(pixels.allSatisfy { $0 == 0 })
+            let projection = camera.placementCamera!.projectSphere(placement: selection)
+            guard let expected = frame.center else {
+                precondition(clip.w < 0 && projection == nil && pixels.allSatisfy { $0 == 0 })
                 continue
             }
             let center = SIMD2((1 + clip.x / clip.w) * 960, (1 - clip.y / clip.w) * 540)
-            let reference = SIMD2(Float(projection.center.xPixels), Float(projection.center.yPixels))
-            peak = max(peak, simd_distance(center, reference))
-            if index == 0 || index == sequence.count - 1 {
-                peak = max(peak, simd_distance(center, SIMD2(1176, 468)))
+            guard let projection else { preconditionFailure("Missing projection at \(frame.name)") }
+            let shared = SIMD2(Float(projection.center.xPixels), Float(projection.center.yPixels))
+            peak = max(peak, simd_distance(center, expected), simd_distance(shared, expected))
+            precondition(clip.w > 0 && peak <= 1, "pose \(frame.name), center \(peak)")
+            let visible = CGRect(origin: .zero, size: size).contains(CGPoint(x: CGFloat(expected.x), y: CGFloat(expected.y)))
+            precondition(projection.center.inViewport == visible)
+            guard visible else {
+                precondition(pixels.allSatisfy { $0 == 0 })
+                continue
             }
-            let error = edgeError(pixels, sphere, camera)
+            let error = edgeError(pixels, sphere, camera, replay)
             silhouettePeak = max(silhouettePeak, error)
-            precondition(peak <= 1 && error <= 1, "pose \(index), center \(peak), silhouette \(error)")
+            precondition(error <= 1, "pose \(frame.name), silhouette \(error)")
         }
         precondition(!controller.correctionEnabled && !controller.acceptingMarks)
         controller.setCorrection(true)
@@ -215,7 +263,7 @@ struct WorldLockChecks {
         precondition(controller.sphere == nil && controller.mode == .scanning)
         controller.updateTracking(.tracking)
         precondition(controller.mode == .aiming && controller.place(selection))
-        print("World lock passed. \(sequence.count) poses, max center error \(peak) px, silhouette \(silhouettePeak) px.")
+        print("World lock passed. \(replay.frames.count) poses, max center error \(peak) px, silhouette \(silhouettePeak) px.")
     }
 
     private static func checkShell(_ pass: SpherePass, _ queue: MTLCommandQueue,
@@ -455,7 +503,8 @@ struct WorldLockChecks {
 
     // The test poses keep the top and side tangents above the cut. The lip can
     // extend past the sides during roll. Project the base profile independently.
-    private static func edgeError(_ pixels: [UInt32], _ sphere: SphereInstance, _ camera: CameraSnapshot) -> Double {
+    private static func edgeError(_ pixels: [UInt32], _ sphere: SphereInstance, _ camera: CameraSnapshot,
+                                  _ lens: Replay) -> Double {
         var minX = 1920, minY = 1080, maxX = 0, maxY = 0
         for offset in pixels.indices where pixels[offset] != 0 {
             precondition(pixels[offset] >> 24 == 255)
@@ -466,14 +515,14 @@ struct WorldLockChecks {
             maxY = max(maxY, y + 1)
         }
         let c = camera.view * SIMD4(sphere.center, 1)
-        func tangent(_ axis: Double, _ principal: Double, _ sign: Double) -> Double {
+        func tangent(_ axis: Double, _ principal: Double, _ focal: Double, _ sign: Double) -> Double {
             let depth = Double(-c.z)
             let angle = atan2(axis, depth)
             let extent = asin(Double(sphere.radius) / hypot(axis, depth))
-            return principal + 1200 * tan(angle + sign * extent)
+            return principal + focal * tan(angle + sign * extent)
         }
-        var left = tangent(Double(c.x), 940.8, -1), right = tangent(Double(c.x), 940.8, 1)
-        let top = tangent(Double(-c.y), 523.8, -1)
+        var left = tangent(Double(c.x), lens.cx, lens.fx, -1), right = tangent(Double(c.x), lens.cx, lens.fx, 1)
+        let top = tangent(Double(-c.y), lens.cy, lens.fy, -1)
         var bottom = 0.0
         let cut = Double(SphereMesh.defaultCut)
         let edge = sqrt(1 - cut * cut)
@@ -485,10 +534,10 @@ struct WorldLockChecks {
                 let point = sphere.center + sphere.radius * SIMD3(ring * Float(sin(angle)), Float(cut - drop),
                                                                    ring * Float(cos(angle)))
                 let p = camera.view * SIMD4(point, 1)
-                let x = 940.8 - 1200 * Double(p.x / p.z)
+                let x = lens.cx - lens.fx * Double(p.x / p.z)
                 left = min(left, x)
                 right = max(right, x)
-                bottom = max(bottom, 523.8 + 1200 * Double(p.y / p.z))
+                bottom = max(bottom, lens.cy + lens.fy * Double(p.y / p.z))
             }
         }
         return max(abs(left - Double(minX)), abs(right - Double(maxX)),
