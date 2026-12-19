@@ -43,6 +43,7 @@ final class RoofPass {
     private let mask: MTLRenderPipelineState
     private let overlay: MTLDepthStencilState
     private let guide: MTLRenderPipelineState
+    private let ring: MTLRenderPipelineState
     private var samples: MTLTexture?
     private var resolved: MTLTexture?
 
@@ -63,6 +64,8 @@ final class RoofPass {
         d.depthAttachmentPixelFormat = CameraPass.depthFormat
         d.rasterSampleCount = 1
         guide = try device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = library.makeFunction(name: "landmarkFragment")
+        ring = try device.makeRenderPipelineState(descriptor: d)
     }
 
     func visibility(_ roof: RoofMask, _ camera: CameraSnapshot, _ commands: MTLCommandBuffer) throws -> MTLTexture? {
@@ -101,6 +104,19 @@ final class RoofPass {
         roof.draw(camera, encoder)
         encoder.endEncoding()
         return resolved
+    }
+
+    /// Optional field-test marker uses the same clip transform and frame as the shell.
+    func marker(_ point: SIMD3<Float>, _ camera: CameraSnapshot, _ encoder: MTLRenderCommandEncoder) {
+        var corner = SIMD4(point, 1)
+        var clip = camera.projection * camera.view
+        var selected: Int32 = 0
+        encoder.setRenderPipelineState(ring)
+        encoder.setDepthStencilState(overlay)
+        encoder.setVertexBytes(&corner, length: MemoryLayout.size(ofValue: corner), index: 0)
+        encoder.setVertexBytes(&clip, length: MemoryLayout.size(ofValue: clip), index: 1)
+        encoder.setVertexBytes(&selected, length: MemoryLayout.size(ofValue: selected), index: 2)
+        encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: 1)
     }
 
     func outline(_ roof: RoofMask, _ camera: CameraSnapshot, _ encoder: MTLRenderCommandEncoder) {

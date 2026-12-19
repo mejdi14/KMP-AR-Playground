@@ -26,6 +26,11 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
+    private var pacing = FramePacing()
+    private var cameraFPS = 60
+    private var thermal = ProcessInfo.ThermalState.nominal
+    private let fixedQuality = OpticalPass.Quality.requested
+    private let markLandmark = ProcessInfo.processInfo.arguments.contains("-SkylineLandmarkMarker")
 
     func attach(to view: MTKView) {
         surface = view
@@ -110,11 +115,24 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             if placement.correctionEnabled { placement.landmarkStatus = placement.landmarks.status }
             guard showDiagnostics else { return }
             let sample = health.lastFrame.map { String(format: "%.3f s · %.0f ms old", $0, (now - $0) * 1000) }
-            diagnostics = current.reason.rawValue + " · " + (sample ?? "no frame")
+            let quality = opticalPass?.quality.rawValue ?? "starting"
+            let gpu = pacing.gpuMS > 0 ? String(format: "%.1f ms", pacing.gpuMS) : "n/a"
+            let memory = (surface?.device?.currentAllocatedSize ?? 0) / 1_048_576
+            let heat = switch thermal {
+            case .nominal: "nominal"
+            case .fair: "fair"
+            case .serious: "serious"
+            case .critical: "critical"
+            @unknown default: "unknown"
+            }
+            diagnostics = current.reason.rawValue + " · " + (sample ?? "no frame") +
+                "\n\(Int(pacing.rate.rounded()))/\(pacing.fps) sent/s · \(pacing.skips) busy · \(quality)" +
+                "\nGPU \(gpu) · Metal \(memory) MiB · \(heat)"
         }
     }
 
     private func awaitFreshFrame() {
+        pacing = FramePacing()
         placement.resumePlayback()
         invalidateDisplay()
         let now = CACurrentMediaTime()
@@ -147,6 +165,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             }
             let configuration = ARWorldTrackingConfiguration()
             configuration.worldAlignment = .gravity
+            cameraFPS = configuration.videoFormat.framesPerSecond
             session.run(configuration)
         case .pause:
             suspend(.interrupted)
@@ -213,7 +232,25 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
 
     func draw(in view: MTKView) {
         guard activity.rendering, let orientation = orientation(of: view) else { return }
-        frames.submit { encode(in: view, orientation: orientation) }
+        thermal = ProcessInfo.processInfo.thermalState
+        opticalPass?.quality = fixedQuality ?? (pacing.tier == .full ? .high : .compact)
+        var busy = true
+        var sent = false
+        frames.submit {
+            busy = false
+            guard let commands = encode(in: view, orientation: orientation) else { return nil }
+            sent = true
+            commands.addCompletedHandler { [weak self, generation = displayGeneration] completed in
+                let seconds = completed.gpuEndTime - completed.gpuStartTime
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.displayGeneration == generation else { return }
+                    self.pacing.recordGPU(seconds: seconds)
+                }
+            }
+            return commands
+        }
+        pacing.tick(now: CACurrentMediaTime(), sent: sent, queueFull: busy, thermal: thermal, cameraFPS: cameraFPS)
+        if view.preferredFramesPerSecond != pacing.fps { view.preferredFramesPerSecond = pacing.fps }
         report(now: CACurrentMediaTime())
     }
 
@@ -270,7 +307,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                                    commands: commands, target: descriptor, sphere: visible,
                                    display: visible == nil ? SphereDisplay() : placement.display(at: camera.timestamp),
                                    visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength),
-                                   spill: placement.spill, roof: placement.roof)
+                                   spill: placement.spill, roof: placement.roof,
+                                   markerElevation: markLandmark ? placement.parameters.map { Float($0.elevationOffsetMeters) } : nil)
         } catch {
             fail()
             return nil

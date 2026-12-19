@@ -4,6 +4,7 @@ using namespace metal;
 struct CameraVertex {
     float4 position [[position]];
     float2 uv;
+    float2 display;
 };
 
 vertex CameraVertex cameraVertex(uint index [[vertex_id]],
@@ -11,7 +12,7 @@ vertex CameraVertex cameraVertex(uint index [[vertex_id]],
     // One oversized triangle covers the drawable. Flip only clip-space y.
     float2 display = float2(index == 1 ? 2 : 0, index == 2 ? 2 : 0);
     float4 clip = float4(display * float2(2, -2) + float2(-1, 1), 0, 1);
-    return {clip, (displayToImage * float3(display, 1)).xy};
+    return {clip, (displayToImage * float3(display, 1)).xy, display};
 }
 
 static float3 cameraRGB(CameraVertex in, texture2d<float> luma, texture2d<float> chroma) {
@@ -97,10 +98,10 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     const float3 rgb = cameraRGB(in, luma, chroma);
     const float2 texel = 1.0 / float2(building.get_width(), building.get_height());
-    const float2 uv = in.position.xy * texel;
+    const float2 uv = optics.w < 0 ? in.display : in.position.xy * texel;
     const float visibility = hasRoof ? roof.read(uint2(in.position.xy)).r : 1;
     if (visibility == 0) return float4(rgb, 1);
-    float4 shell = building.read(uint2(in.position.xy));
+    float4 shell = optics.w < 0 ? building.sample(s, uv) : building.read(uint2(in.position.xy));
     float3 glow = float3(0);
     if (optics.x > 0) {
         glow = mix(tight.sample(s, uv).rgb, wide.sample(s, uv).rgb, 0.46) * (0.18 * optics.x);
@@ -179,4 +180,10 @@ vertex RoofCorner cornerVertex(uint id [[vertex_id]], constant float4 *corners [
 
 fragment float4 cornerFragment(RoofCorner in [[stage_in]]) {
     return float4(mix(float3(0.28, 1, 1), float3(1, 0.63, 0.08), in.selected), 1);
+}
+
+fragment float4 landmarkFragment(float2 point [[point_coord]]) {
+    float radius = length(point - 0.5);
+    if (radius < 0.30 || radius > 0.49) discard_fragment();
+    return radius < 0.35 || radius > 0.44 ? float4(0, 0, 0, 1) : float4(1, 0, 1, 1);
 }

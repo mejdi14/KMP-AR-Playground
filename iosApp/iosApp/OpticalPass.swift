@@ -6,12 +6,12 @@ import simd
 /// overwrites all samples to avoid trails when panning.
 final class OpticalPass {
     enum Quality: String {
-        case high, balanced, off
+        case high, balanced, compact, off
 
-        static var requested: Quality {
+        static var requested: Quality? {
             let args = ProcessInfo.processInfo.arguments
-            guard let index = args.firstIndex(of: "-SkylineOptics"), index + 1 < args.count else { return .high }
-            return Quality(rawValue: args[index + 1]) ?? .high
+            guard let index = args.firstIndex(of: "-SkylineOptics"), index + 1 < args.count else { return nil }
+            return Quality(rawValue: args[index + 1])
         }
     }
 
@@ -21,7 +21,8 @@ final class OpticalPass {
     private let reduce: MTLComputePipelineState
     private var building: MTLTexture?
     private var levels = [MTLTexture]()
-    var quality = Quality.requested
+    private var compactDepth: MTLTexture?
+    var quality = Quality.requested ?? .high
 
     init(device: MTLDevice, library: MTLLibrary) throws {
         roofPass = try RoofPass(device: device, library: library)
@@ -48,9 +49,26 @@ final class OpticalPass {
 
     private func drawBuilding(_ sphere: SphereInstance, _ display: SphereDisplay, _ camera: CameraSnapshot,
                               _ depth: MTLTexture, _ commands: MTLCommandBuffer, _ mask: MTLTexture?) throws -> MTLTexture {
-        if building?.width != depth.width || building?.height != depth.height {
+        // Scale only the expensive HDR building. The camera, roof, spill, UI,
+        // placement rays and projection all stay at the original drawable size.
+        let width = quality == .compact ? max(1, depth.width * 2 / 3) : depth.width
+        let height = quality == .compact ? max(1, depth.height * 2 / 3) : depth.height
+        if building?.width != width || building?.height != height || (compactDepth != nil) != (quality == .compact) {
             levels.removeAll()
-            building = try texture(commands.device, depth.width, depth.height, .renderTarget)
+            compactDepth = nil
+            if quality == .compact {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: depth.pixelFormat,
+                                                                  width: width, height: height, mipmapped: false)
+                d.usage = .renderTarget
+                #if targetEnvironment(simulator)
+                d.storageMode = .private
+                #else
+                d.storageMode = .memoryless
+                #endif
+                guard let smaller = commands.device.makeTexture(descriptor: d) else { throw SpherePass.Failure.resources }
+                compactDepth = smaller
+            }
+            building = try texture(commands.device, width, height, .renderTarget)
         }
         guard let building else { throw SpherePass.Failure.resources }
         let target = MTLRenderPassDescriptor()
@@ -58,12 +76,16 @@ final class OpticalPass {
         target.colorAttachments[0].loadAction = .clear
         target.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         target.colorAttachments[0].storeAction = .store
-        target.depthAttachment.texture = depth
+        target.depthAttachment.texture = compactDepth ?? depth
         target.depthAttachment.loadAction = .clear
         target.depthAttachment.clearDepth = 1
         target.depthAttachment.storeAction = .dontCare
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
             throw SpherePass.Failure.resources
+        }
+        if mask != nil {
+            var texel = SIMD2(1 / Float(width), 1 / Float(height))
+            encoder.setFragmentBytes(&texel, length: MemoryLayout.size(ofValue: texel), index: 2)
         }
         spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, display: display, hdr: true, roof: mask)
         encoder.endEncoding()
@@ -97,7 +119,7 @@ final class OpticalPass {
                 commands: MTLCommandBuffer, target: MTLRenderPassDescriptor,
                 sphere: SphereInstance?, display: SphereDisplay, visibility: Float,
                 bloomStrength: Float, spill: SpillLighting = SpillLighting(),
-                roof: RoofMask = RoofMask()) throws {
+                roof: RoofMask = RoofMask(), markerElevation: Float? = nil) throws {
         let visible = sphere != nil && visibility > 0
         let mask = visible ? try roofPass.visibility(roof, camera, commands) : nil
         var pipeline: MTLRenderPipelineState?
@@ -111,7 +133,7 @@ final class OpticalPass {
             layers = (shell, tight, wide)
             let center = camera.view * SIMD4(sphere.center, 1)
             let distance = simd_length(SIMD3(center.x, center.y, center.z))
-            optics = [strength, min(1, visibility), 1 - exp(-0.00015 * distance), quality == .high ? 1 : 0]
+            optics = [strength, min(1, visibility), 1 - exp(-0.00015 * distance), quality == .high ? 1 : (quality == .compact ? -1 : 0)]
             pipeline = composite
         }
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
@@ -135,6 +157,11 @@ final class OpticalPass {
             spherePass.encode(sphere: sphere, camera: camera, encoder: encoder,
                               visibility: visibility, display: display, roof: mask)
         }
-        if visible { roofPass.outline(roof, camera, encoder) }
+        if visible {
+            roofPass.outline(roof, camera, encoder)
+            if let sphere, let markerElevation {
+                roofPass.marker(sphere.center - SIMD3(0, markerElevation, 0), camera, encoder)
+            }
+        }
     }
 }

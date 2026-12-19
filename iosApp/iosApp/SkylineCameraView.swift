@@ -25,8 +25,9 @@ struct SkylineCameraView: View {
             if let diagnostics = renderer.diagnostics {
                 Text(diagnostics)
                     .font(.caption.monospacedDigit())
+                    .multilineTextAlignment(.center)
                     .padding(6)
-                    .background(.black.opacity(0.8), in: Capsule())
+                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
                     .frame(maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("camera.trackingDiagnostics")

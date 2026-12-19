@@ -270,7 +270,9 @@ fragment float4 sphereMasked(SphereVertex in [[stage_in]], constant SphereUnifor
 
 fragment float4 sphereLinearMasked(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
                               constant float4 *seeds [[buffer(1)]],
+                                   constant float2 &texel [[buffer(2)]],
                                    texture2d<float> roof [[texture(5)]]) {
     // Premultiply both energy and coverage before any bloom or lens filtering.
-    return shadeLinear(in, u, seeds) * roof.read(uint2(in.position.xy)).r;
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    return shadeLinear(in, u, seeds) * roof.sample(s, in.position.xy * texel).r;
 }

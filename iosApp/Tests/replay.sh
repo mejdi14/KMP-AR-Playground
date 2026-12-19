@@ -16,7 +16,9 @@ compile -O iosApp/iosApp/{SkylinePlacement,SkylinePlacementView,SkylinePresetSto
     iosApp/Tests/WorldLockChecks.swift -o "$out/world-lock"
 xcrun simctl spawn "$simulator" "$out/world-lock" "$PWD/iosApp/iosApp/Sphere.metal" \
     "$out/first-frame.bgra" "$PWD/fixtures/skyline-replay.json"
-compile -Onone iosApp/iosApp/OpticalPass.swift iosApp/Tests/OpticalChecks.swift -o "$out/optical-checks"
+optimize=-Onone
+if [[ "${SIMCTL_CHILD_SKYLINE_PROFILE:-0}" == 1 ]]; then optimize=-O; fi
+compile "$optimize" iosApp/iosApp/OpticalPass.swift iosApp/Tests/OpticalChecks.swift -o "$out/optical-checks"
 xcrun simctl spawn "$simulator" "$out/optical-checks" "$PWD/iosApp/iosApp" "$out/optical"
 
 # Optional full-resolution crops for visual inspection, in reading order.

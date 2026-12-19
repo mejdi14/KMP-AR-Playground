@@ -42,7 +42,7 @@ struct OpticalChecks {
                     strength: Float = 0.35, visibility: Float = 1,
                     display: SphereDisplay? = nil, spill: SpillLighting = SpillLighting(),
                     pose: CameraSnapshot? = nil, background: CVPixelBuffer? = nil,
-                    roof: RoofMask = RoofMask()) throws -> [UInt32] {
+                    roof: RoofMask = RoofMask(), marker: Float? = nil) throws -> [UInt32] {
             pass.quality = quality
             let commands = queue.makeCommandBuffer()!
             let camera = pose ?? snapshot(yaw: yaw)
@@ -60,7 +60,7 @@ struct OpticalChecks {
             target.colorAttachments[0].texture = output
             try pass.encode(image: background ?? image, cameraPass: cameraPass, camera: camera, commands: commands,
                             target: target, sphere: sphere, display: display ?? opening,
-                            visibility: visibility, bloomStrength: strength, spill: spill, roof: roof)
+                            visibility: visibility, bloomStrength: strength, spill: spill, roof: roof, markerElevation: marker)
             commands.commit()
             commands.waitUntilCompleted()
             precondition(commands.status == .completed, "Frame \(name ?? quality.rawValue), roof \(roof.points.count), guide \(roof.editing), \(width) px. \(String(describing: commands.error))")
@@ -74,10 +74,15 @@ struct OpticalChecks {
             return pixels
         }
 
+        if ProcessInfo.processInfo.environment["SKYLINE_PROFILE"] == "1" {
+            try profile(device: device, queue: queue, image: image, cameraPass: cameraPass, pass: pass, target: target)
+        }
+
         let camera = try render(visibility: 0)
         let raw = try render("off", quality: .off)
         let lit = try render("high")
         let balanced = try render("balanced", quality: .balanced)
+        let compact = try render("compact", quality: .compact)
         let noGlow = try render("zero", strength: 0)
         let dark = try render("dark", display: SphereDisplay(emission: 0))
         let recovery = try render(visibility: 0.5)
@@ -89,7 +94,7 @@ struct OpticalChecks {
         for i in camera.indices {
             let x = i % width, y = i / width
             if abs(x - 960) > 300 || abs(y - 540) > 300 {
-                precondition(camera[i] == lit[i] && camera[i] == balanced[i])
+                precondition(camera[i] == lit[i] && camera[i] == balanced[i] && camera[i] == compact[i])
             } else {
                 precondition(camera[i] == moved[i])
             }
@@ -226,9 +231,9 @@ struct OpticalChecks {
             return RoofMask(line)
         }
         let roof = trace([(-200, 600.5), (2150, 600.5)])
-        for quality: OpticalPass.Quality in [.off, .balanced, .high] {
+        for quality: OpticalPass.Quality in [.off, .balanced, .high, .compact] {
             let frame = try render(quality: quality, spill: spill, roof: roof)
-            let base = quality == .off ? raw : quality == .balanced ? balanced : lit
+            let base = quality == .off ? raw : quality == .balanced ? balanced : quality == .compact ? compact : lit
             let boundary = 600 * width + 960
             precondition(frame[crown] == base[crown])
             precondition(frame[boundary] & 255 > camera[boundary] & 255 + 20)
@@ -239,6 +244,8 @@ struct OpticalChecks {
         // A completely hidden display must not feed glow above the roof.
         let hidden = try render(strength: 1, roof: trace([(460, 330), (1460, 330)]))
         precondition(hidden == camera)
+        let compactHidden = try render(quality: .compact, strength: 1, roof: trace([(460, 330), (1460, 330)]))
+        precondition(compactHidden == camera)
         let halfHidden = try render(visibility: 0.5, spill: spill, roof: roof)
         precondition(halfHidden[(601 * width)...].elementsEqual(camera[(601 * width)...]))
         let wallEdge = trace([(960, 550), (1600, 550)])
@@ -260,9 +267,25 @@ struct OpticalChecks {
                 precondition(abs(Float(edge) - y) <= 1)
             }
         }
-        let portrait = try render(strength: 0, pose: snapshot(yaw: 0, width: height, height: width),
-                                  background: gray, roof: horizon)
-        precondition(portrait[959 * height + 540] & 255 > 180 && portrait[960 * height + 540] & 255 == 48)
+        for quality: OpticalPass.Quality in [.high, .compact] {
+            let portrait = try render(quality: quality, strength: 0, pose: snapshot(yaw: 0, width: height, height: width),
+                                      background: gray, roof: horizon)
+            precondition(portrait[959 * height + 540] & 255 > 180 && portrait[960 * height + 540] & 255 == 48)
+        }
+        // Place the world marker 80 m below the building. Under roll and yaw,
+        // verify the hollow guide follows the calibrated ray at native resolution.
+        for pose in [snapshot(yaw: 0.19, roll: -0.2), snapshot(yaw: 0, width: 1081, height: 1919)] {
+            let frame = try render(quality: .compact, strength: 0, pose: pose,
+                                   background: gray, roof: horizon, marker: 80)
+            let p = pose.projection * pose.view * SIMD4<Float>(0, -80, -500, 1)
+            let w = Int(pose.viewport.width), h = Int(pose.viewport.height)
+            let cx = (1 + p.x / p.w) * Float(w) / 2, cy = (1 - p.y / p.w) * Float(h) / 2
+            let ring = frame.indices.filter { frame[$0] == 0xffff00ff }
+            precondition(ring.count > 80 && frame[Int(cy) * w + Int(cx)] & 255 == 48)
+            let x = Float(ring.reduce(0) { $0 + $1 % w }) / Float(ring.count) + 0.5
+            let y = Float(ring.reduce(0) { $0 + $1 / w }) / Float(ring.count) + 0.5
+            precondition(hypot(x - cx, y - cy) < 1)
+        }
         let homeAgain = try render(strength: 0, background: gray, roof: wallEdge)
         precondition(homeAgain == centered)
         var guide = wallEdge
@@ -273,7 +296,47 @@ struct OpticalChecks {
         let stepped = trace([(680, 648), (875, 648), (875, 607), (1000, 607), (1000, 636), (1260, 636)])
         _ = try render("roof", spill: spill, background: testImage(roof: true), roof: stepped)
         print("Roof passed. Fractional coverage, hidden energy, offscreen endpoints, roll, parallax, resize and editing.")
+        print("Compact rendering passed. Portrait boundary, marker reprojection and return to high.")
 
+    }
+
+    /// Synchronize for measurement only. No drawable, ARKit, pixel readback or presentation.
+    static func profile(device: MTLDevice, queue: MTLCommandQueue, image: CVPixelBuffer,
+                        cameraPass: CameraPass, pass: OpticalPass, target: MTLRenderPassDescriptor) throws {
+        let large = SphereInstance(center: [0, 0, -500], radius: 175, origin: .zero)
+        let pose = snapshot(yaw: 0)
+        for tier: OpticalPass.Quality in [.high, .compact] {
+            pass.quality = tier
+            let show = CharacterAnimation(seed: 14)
+            show.style = .lightShow
+            show.update(timestampSeconds: 0)
+            var wall = [Double](), gpu = [Double]()
+            var initial = 0
+            for index in -5...60 {
+                try autoreleasepool {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    show.update(timestampSeconds: 35 + Double(index) / 6)
+                    let cmd = queue.makeCommandBuffer()!
+                    try pass.encode(image: image, cameraPass: cameraPass, camera: pose, commands: cmd,
+                                    target: target, sphere: large, display: SphereDisplay(character: show),
+                                    visibility: 1, bloomStrength: 0.35)
+                    cmd.commit()
+                    cmd.waitUntilCompleted()
+                    precondition(cmd.status == .completed)
+                    if index == -1 { initial = device.currentAllocatedSize }
+                    if index >= 0 {
+                        wall.append(1000 * (ProcessInfo.processInfo.systemUptime - start))
+                        if cmd.gpuEndTime > cmd.gpuStartTime { gpu.append(1000 * (cmd.gpuEndTime - cmd.gpuStartTime)) }
+                    }
+                }
+            }
+            func summary(_ samples: [Double]) -> String {
+                guard !samples.isEmpty else { return "unavailable" }
+                let sorted = samples.sorted()
+                return String(format: "%.2f/%.2f", sorted[sorted.count / 2], sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1])
+            }
+            print("Synthetic \(tier) · median/p95 ms · wall \(summary(wall)), GPU \(summary(gpu)), Metal bytes \(initial) → \(device.currentAllocatedSize)")
+        }
     }
 
     static func snapshot(yaw: Float, roll: Float = 0, lateral: Float = 0,

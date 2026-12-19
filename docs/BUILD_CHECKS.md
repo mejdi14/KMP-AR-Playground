@@ -126,7 +126,7 @@ Verify live timestamp age, recovery time, projection and landmark drift on hardw
 
 The camera uses full-range BT.601 conversion and treats the resulting SDR values as display sRGB. This is a working approximation, without per-device camera color calibration. The sphere's authored extended-sRGB palette is decoded to linear sRGB in an RGBA16Float target with independent coverage. Only the building feeds the soft-threshold bloom pyramid. The final pass applies lens softness, distance-dependent airlight and a soft shoulder to the building, combines glow and recovery in linear light and encodes once for the BGRA8Unorm drawable. Camera pixels outside the effect bypass the transfer functions. No frame history or automatic exposure is applied.
 
-The default `-SkylineOptics high` uses 1/8 and 1/32 scale bloom. `-SkylineOptics balanced` uses 1/8 and 1/16 and skips lens softness. `-SkylineOptics off` draws the unfiltered building directly for comparison. Shared bloom strength zero bypasses the pyramid while retaining highlight rolloff. Tracked textures are reused on one queue and resized with the depth target. Profile the actual cost on iPhone.
+Automatic quality starts at high. Pin a tier for comparisons using a launch argument. `-SkylineOptics high` uses 1/8 and 1/32 scale bloom. `-SkylineOptics balanced` uses 1/8 and 1/16 and skips lens softness. `-SkylineOptics compact` uses the balanced filters with a two-thirds-size HDR building on each axis. `-SkylineOptics off` draws the unfiltered building directly for comparison. Shared bloom strength zero bypasses the pyramid while retaining highlight rolloff. Tracked textures are reused on one queue and resized with the depth target. Profile the actual cost on iPhone.
 
 The replay script runs the production Metal passes on a synthetic 1920 × 1080 camera with an `optical` output prefix. To run just those passes after the simulator build with one simulator booted, use the following command.
 
@@ -140,11 +140,11 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
 xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
 ```
 
-This checks all three tiers, the gradient, clipping, bright camera lights, blackout, half recovery, quarter-pixel pans, a large pan and an exact return. The optional final path prefixes the `.off`, `.high`, `.balanced`, `.zero`, `.dark` and `.pan` BGRA8 files. Inspect them using the FFmpeg command above. Verify the glow width, edge stability and lens match on a real night scene separately.
+This checks all four tiers, the gradient, clipping, bright camera lights, blackout, half recovery, quarter-pixel pans, a large pan and an exact return. The optional final path prefixes the `.off`, `.high`, `.balanced`, `.zero`, `.dark` and `.pan` BGRA8 files. Inspect them using the FFmpeg command above. Verify the glow width, edge stability and lens match on a real night scene separately.
 
 ## Local illumination
 
-Lock the sphere and open **Lighting**. Choose **Façade** or **Pavement**. Tap the surface or aim the reticle and use **Mark at Center**. A second tap moves only the selected area. Scroll to adjust width and height in degrees and estimated distance in meters. Keep the outline inside the surface, clear either area independently, or choose **Done** to hide the outline. Spill and bloom are independent percentage controls. Both areas start empty to protect the skyline. Reset clears them and retains strengths. Use the high or balanced optical tier to see these effects.
+Lock the sphere and open **Lighting**. Choose **Façade** or **Pavement**. Tap the surface or aim the reticle and use **Mark at Center**. A second tap moves only the selected area. Scroll to adjust width and height in degrees and estimated distance in meters. Keep the outline inside the surface, clear either area independently, or choose **Done** to hide the outline. Spill and bloom are independent percentage controls. Both areas start empty to protect the skyline. Reset clears them and retains strengths. Use the high, balanced or compact optical tier to see these effects.
 
 Each area uses a tangent plane normal to its original selection ray, with up derived from gravity. Its initial range matches the sphere's placement distance. Changing range keeps the original angular size while changing parallax. The GPU projects both axes and center, then inverts their X/Y/W matrix to locate each camera pixel in the patch. It rejects negative depth, feathers the edges, favors the side nearest the sphere, and takes the stronger response where areas overlap. Camera brightness and color approximate reflectance. Deep shadows and bright signs are protected. This is a manual approximation. It cannot recognize sky inside a misplaced region or reconstruct a sloping street.
 
@@ -223,3 +223,21 @@ Lock a placement. Open the **Blue Character** selector and choose **Light Show �
 Run the shared, world-lock and optical checks above. The world-lock suite compares alpha coverage with the dark shell, checks the rear meridian during the spin, and exercises playback and motion preferences. The optical suite writes additional 1920 × 1080 frames with names like `t11.show-29.5.bgra`. Compare the visor at 11, 19 and 25 seconds, the transition at 26.75, 28 and 29.5, the droplets at 31, 35, 39, 43 and 50, and the return at 54, 56.5, 59, 59.99, 60 and 60.7. The synthetic façade and pavement should change color in step. The blackout remains opaque, and 60.7 repeats the 0.7-second frame.
 
 Both native renderers can sample the same `CharacterAnimation(seed = 14)` once per camera timestamp in seconds. Set `style` and `reducedMotion` on change. Each sample exposes the eye pose and opacity, visor/streak/form weights, monochrome weight, spin radians, drift seconds and linear RGB cue. Use the same RGB and emission for spill. The original procedural material uses three rotating distributions of spherical caps, with 42, 36 and 18 static seeds in one 1,536-byte Metal buffer. No movie frames, image textures or external assets are required. Check thermal load and frame pacing on hardware, especially with a large on-screen sphere during the overlapping forms.
+
+## iPhone qualification
+
+The iOS renderer requests 60 fps. Two consecutive one-second windows below 90% of the requested submissions, above two busy-queue skips or above 15 ms mean GPU work reduce the HDR building and blur cost. Another two overloaded windows request 30 fps. A fair thermal state selects compact rendering. Serious or critical heat or a camera format below 60 fps goes straight to 30. Ten healthy nominal windows restore one step at a time. Resuming clears old timing samples. Explicit `-SkylineOptics` overrides keep their quality while pacing still adapts. Camera, tap, roof and final composition remain at drawable resolution.
+
+Run from the root after the simulator build. Keep Metal validation off for profiling.
+
+```sh
+xcrun swiftc -module-cache-path build/ios-baseline/CameraCheckModuleCache \
+  iosApp/iosApp/FramePacing.swift iosApp/Tests/FramePacingChecks.swift -o build/ios-baseline/pacing
+build/ios-baseline/pacing
+python3 -B iosApp/Tests/test_landmark_residuals.py
+SIMCTL_CHILD_SKYLINE_PROFILE=1 iosApp/Tests/replay.sh
+```
+
+**Observed locally.** Unsigned Debug simulator and iOS builds passed. The iOS 26.5 simulator ran the production shaders with Metal validation including full and compact roof boundaries, portrait resizing, a subpixel marker check and a return to high. Synthetic tests exercised interruption, recovery, timing pressure and thermal transitions. An optimized offscreen run measured 61 samples from 35–45 s after five warmups at 1920 × 1080 with a 350 m diameter at 500 m. Median / nearest-rank p95 elapsed time was 2.29 / 4.58 ms high and 0.91 / 0.99 ms compact. This includes shared animation, encoding and a synchronous GPU wait, excluding readback, ARKit and display. Simulator GPU timestamps and zero allocated-byte counters cannot establish phone performance.
+
+**Pending on iPhone 15 Pro.** A paired phone appeared in the inventory, with no local app provisioning profile or team override. No installation, live camera test or apartment measurement was performed. Follow [the field protocol](IPHONE_FIELD_CHECK.md) before treating frame rate, tracking or thermal behavior as verified.

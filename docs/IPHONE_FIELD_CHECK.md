@@ -1,0 +1,25 @@
+# Night Sphere field check · iPhone 15 Pro
+
+Keep recordings, measurements and Instruments traces local, outside Git. Record the build, iOS version, phone orientation, lighting, reflections, landmark range, placement settings and correction state for each run. Keep both feet inside the room and the window closed.
+
+## Tracking through glass
+
+1. Add `-SkylineLandmarkMarker` and `-SkylineTrackingDiagnostics` to the Xcode scheme’s Run arguments. With room lights off and correction off, frame a bright, stationary corner near the horizon about 500 m away. Place at center, set distance to the estimated range, diameter 160 m and elevation +80 m, then lock. The hollow magenta ring marks the original tap in the same camera frame as the sphere. Start with the corner at its center. A large tap offset biases measurements during roll.
+2. Record one fixed orientation locally. Hold naturally for 15 s, pan slowly with slight roll for 10 s, take a 30 cm sideways step and return over 10 s, pan quickly until the target leaves view and return by 45 s. Finish at the starting viewpoint after at least 60 s. Keep ordinary shake. Include street traffic and a bright area that changes exposure. Note tracking loss, time without matches, jumps, return delay and any missing samples. Never count an invisible target as zero error.
+3. Repeat with correction on, then repeat both runs with room lights on. Recheck in portrait and landscape in separate recordings. In a separate recovery pass, rotate, background the app, resume and return to the landmark. Check that the sphere disappears during tracking loss and resumes without an offset. Record failed recovery or any manual realignment.
+4. Sample the center of the ring and the **same real corner** in visible frames at a fixed cadence (aim for 4 Hz or more), plus the first visible frame on return. Use top-left pixels from the same uncropped recording. Include the initial and final frames. Keep one CSV per run. Use the header below, leave the event empty except for `return` once, and add all intermediate samples. These three example rows only illustrate the format.
+
+```csv
+seconds,width,marker_x,marker_y,corner_x,corner_y,event
+0,1920,961,540,960,540,
+43.08,1920,325,512,320,510,return
+61,1920,957,544,955,544,
+```
+
+Run `python3 -B iosApp/Tests/landmark_residuals.py /path/to/run.csv`. The helper subtracts the starting marker-minus-corner offset from each observed offset and scales Euclidean distances by 1920 / recording width. Report sample count and gaps with the median, nearest-rank p95, final drift and first return. Engineering goals are median below 3 px, p95 below 8 px and return below 10 px. Sparse samples can miss short jumps. Range mismatch adds parallax during the step.
+
+## Performance and appearance
+
+Use a signed optimized build without screen recording. Run three minute-show loops with roof and spill, then repeat with a 350 m diameter at 500 m. Check 35–45 s closely. Watch the roof, cyan-to-amber wall, unrelated lights, blackout and return to blue. Note any softness, flicker or shift at tier changes.
+
+Use Instruments Metal System Trace for presented intervals, GPU duration and missed presentations, and Allocations for memory growth over loops and background/resume. Record median/p95 frame time, drops, peak and ending memory, tracking gaps, thermal changes and time in each tier. Look for steady 16.7 ms or 33.3 ms intervals. Diagnostics report submitted frames per second versus target, busy-queue skips, mean GPU time when available, Metal allocation and thermal state. Only the presentation trace establishes displayed cadence. Repeat once with diagnostics removed.
