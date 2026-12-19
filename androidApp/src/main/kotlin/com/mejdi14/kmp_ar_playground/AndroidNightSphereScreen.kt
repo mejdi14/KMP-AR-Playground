@@ -45,6 +45,7 @@ internal fun AndroidNightSphereScreen(
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (phase == ArEntryPhase.LIVE && surface != null) {
                 AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
+                if (experience.coverCamera) Box(Modifier.fillMaxSize().background(Color.Black))
                 SkylineControls(experience, state, surface, onPrivacy = { showPrivacy = true })
             } else {
                 EntryScreen(

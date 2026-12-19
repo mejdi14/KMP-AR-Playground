@@ -67,6 +67,29 @@ class AndroidArHostTest {
     }
 
     @Test
+    fun pauseHidesRetainedImageUntilFreshCameraWithoutDiscardingTheLock() {
+        val state = locked()
+        val placement = state.snapshot.value.placement
+        val clock = FrameClock()
+        assertTrue(clock.accept(1_000L, 3L))
+        fun report(status: TrackingStatus, covered: Boolean) {
+            state.update { updateTracking(status) }
+            assertEquals(covered, state.snapshot.value.coverCamera)
+            assertEquals(placement, state.snapshot.value.placement)
+        }
+        report(TrackingStatus.INTERRUPTED, true)
+        report(TrackingStatus.INITIALIZING, true)
+        clock.invalidate()
+        assertTrue(!clock.accept(1_000L, 4L))
+        report(TrackingStatus.UNAVAILABLE, true)
+        assertTrue(clock.accept(2_000L, 5L))
+        report(TrackingStatus.LIMITED, false)
+        report(TrackingStatus.RELOCALIZING, false)
+        report(TrackingStatus.TRACKING, false)
+        assertEquals(InteractionMode.LOCKED, state.snapshot.value.mode)
+    }
+
+    @Test
     fun placementIsLockedUntilExplicitWorldReset() {
         val state = aiming()
         val world = state.world

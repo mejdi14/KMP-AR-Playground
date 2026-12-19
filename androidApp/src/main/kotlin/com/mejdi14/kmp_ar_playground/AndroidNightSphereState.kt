@@ -22,7 +22,15 @@ internal data class AndroidExperienceSnapshot(
     val aligning: Boolean,
     val alignmentRevision: Long,
     val tapFailed: Boolean,
-)
+) {
+    // The GL surface can retain its last buffer across a pause. Limited and
+    // relocalizing frames still carry fresh camera imagery for recovery.
+    val coverCamera: Boolean
+        get() = when (tracking) {
+            TrackingStatus.INITIALIZING, TrackingStatus.INTERRUPTED, TrackingStatus.UNAVAILABLE -> true
+            TrackingStatus.TRACKING, TrackingStatus.LIMITED, TrackingStatus.RELOCALIZING -> false
+        }
+}
 
 internal class SubmittedCamera(
     val camera: PlacementCamera,
