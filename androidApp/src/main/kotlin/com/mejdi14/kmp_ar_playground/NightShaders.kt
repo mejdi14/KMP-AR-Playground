@@ -36,9 +36,9 @@ uniform bool hasRoof, raw;
 // Directions in the original placement basis. No azimuth unwrap or UV pole.
 vec3 displayColor(vec3 n, float cut, vec3 palette) {
     float height = saturate((n.y - cut) / (1.0 - cut));
-    vec3 crown = vec3(0.008, 0.145, 1.0);
-    vec3 waist = vec3(0.015, 0.62, 1.0);
-    vec3 edge = vec3(0.56, 1.0, 1.0);
+    vec3 crown = vec3(0.009, 0.105, 1.0);
+    vec3 waist = vec3(0.025, 0.59, 1.02);
+    vec3 edge = vec3(0.65, 1.04, 1.08);
     vec3 mid = mix(waist, crown, smoothstep(0.28, 1.0, height));
     vec3 gradient = mix(mid, edge, pow(1.0 - saturate(height * 2.45), 1.65));
     float sheen = pow(saturate(dot(n, normalize(vec3(-0.25, 0.68, 0.70)))), 14.0);
@@ -75,8 +75,8 @@ vec3 characterColor(vec3 blue, vec3 n) {
     vec3 porcelain = mix(vec3(0.84, 0.92, 1.0), vec3(1.0, 0.995, 1.0),
                                  smoothstep(-1.0, 0.6, uv.y));
     vec3 light = porcelain - vec3(0.11, 0.065, 0.0) * bevel + glint * 0.14;
-    float aura = 1.0 - smoothstep(-0.02, 0.095, d);
-    vec3 color = mix(blue + vec3(0.13, 0.105, 0.03) * aura, light, coverage);
+    float aura = 1.0 - smoothstep(-0.02, 0.15, d);
+    vec3 color = mix(blue + vec3(0.18, 0.16, 0.06) * aura, light, coverage);
     return mix(blue, color, eyes.w * step(0.7, dot(p.xz, axis)));
 }
 
@@ -219,17 +219,26 @@ vec3 showColor(vec3 n) {
 vec3 plinthColor(vec3 p, vec3 mat, vec3 palette) {
     float down = (mat.y - p.y) / mat.z;
     if (down > 0.9999) return vec3(0.018, 0.024, 0.035);
-    // Fade dark mullions before they become subpixel. Derivatives of the radial
-    // direction stay continuous at the back meridian where the angle wraps.
+    // Recessed bays, an overhanging rail and sparse warm service lights.
+    // Integer angular frequencies close at the meridian. Filter the fine
+    // details by the projected bay width before they can shimmer.
     vec2 radial = normalize(p.xz);
-    float angle = atan(radial.x, radial.y);
-    float cycles = 96.0 * length(fwidth(radial)) / (2.0 * 3.14159265);
-    float ribs = smoothstep(0.66, 0.97, cos(angle * 96.0)) * (1.0 - smoothstep(0.18, 0.5, cycles));
-    float rim = 1.0 - smoothstep(0.03, 0.25, down);
-    float glass = smoothstep(0.28, 0.4, down) * (1.0 - smoothstep(0.76, 0.86, down));
-    vec3 metal = vec3(0.036, 0.045, 0.065) + 0.042 * rim;
-    vec3 bounce = 0.20 * sqrt(palette) * (rim + 0.38 * glass * (1.0 - ribs));
-    return metal + bounce * mat.x;
+    float bay = atan(radial.x, radial.y) * 96.0;
+    float footprint = 96.0 * length(fwidth(radial));
+    float detail = 1.0 - smoothstep(0.9, 2.8, footprint);
+    float frame = smoothstep(0.50, 0.96, cos(bay)) * detail;
+    float glazing = smoothstep(0.30, 0.42, down) * (1.0 - smoothstep(0.71, 0.83, down));
+    float fascia = 1.0 - smoothstep(0.04, 0.24, down);
+    float rail = 1.0 - smoothstep(0.025, 0.09, abs(down - 0.20));
+    float reflection = 0.5 + 0.5 * cos(0.125 * bay + 0.7 * sin(0.0625 * bay));
+    float aperture = glazing * (1.0 - frame);
+    float door = smoothstep(0.72, 0.98, cos(bay / 8.0)) * aperture * detail;
+    vec3 trim = vec3(0.025, 0.032, 0.047) * (0.50 + 0.50 * reflection);
+    vec3 lamps = vec3(0.65, 0.44, 0.22) * door *
+        (1.0 - smoothstep(0.035, 0.15, abs(down - 0.50)));
+    vec3 reflected = sqrt(palette) * mat.x *
+        (0.20 * fascia + 0.13 * rail + (0.025 + 0.105 * reflection) * aperture);
+    return trim + lamps * (0.17 + 0.83 * mat.x) + reflected;
 }
 
 vec4 shadeBuilding() {
@@ -240,9 +249,21 @@ vec4 shadeBuilding() {
     float incidence = saturate(dot(n, eye));
     vec3 housing = vec3(0.018, 0.022, 0.035) + vec3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1.0 - incidence));
-    float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
+    // The seams stay attached to the structure while content moves over it.
+    // Projected derivatives suppress the pattern at grazing angles and at range.
+    float latitude = asin(clamp(n.y, -0.99999, 0.99999));
+    vec2 radial = n.xz / max(0.001, length(n.xz));
+    float span = length(fwidth(radial));
+    float longitude = atan(n.x, n.z + 1e-7);
+    float vertical = smoothstep(0.84, 1.0, cos(96.0 * longitude))
+        * (1.0 - smoothstep(0.008, 0.026, span)) * smoothstep(0.08, 0.32, length(n.xz));
+    float rows = 1.0 - smoothstep(0.003, 0.011, fwidth(latitude));
+    float horizontal = smoothstep(0.66, 1.0, cos(260.0 * latitude)) * rows;
+    float panels = 1.0 - 0.018 * vertical - 0.016 * horizontal;
+    float skirt = smoothstep(0.0, 0.045, n.y - material.y);
+    float falloff = (0.71 + 0.29 * smoothstep(0.0, 0.82, incidence)) * (0.84 + 0.16 * skirt);
     vec3 lit = showColor(n) * falloff;
-    return vec4(mix(housing, lit, material.x), viewer.w);
+    return vec4(mix(housing, lit, material.x) * panels, viewer.w);
 }
 
 void main() {

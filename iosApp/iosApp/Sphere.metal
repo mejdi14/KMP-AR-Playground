@@ -27,9 +27,9 @@ vertex SphereVertex sphereVertex(uint index [[vertex_id]],
 // Directions in the original placement basis. No azimuth unwrap or UV pole.
 static float3 displayColor(float3 n, float cut, float3 palette) {
     const float height = saturate((n.y - cut) / (1 - cut));
-    const float3 crown = float3(0.008, 0.145, 1.0);
-    const float3 waist = float3(0.015, 0.62, 1.0);
-    const float3 edge = float3(0.56, 1.0, 1.0);
+    const float3 crown = float3(0.009, 0.105, 1.0);
+    const float3 waist = float3(0.025, 0.59, 1.02);
+    const float3 edge = float3(0.65, 1.04, 1.08);
     const float3 mid = mix(waist, crown, smoothstep(0.28, 1.0, height));
     const float3 gradient = mix(mid, edge, powr(1 - saturate(height * 2.45), 1.65));
     const float sheen = powr(saturate(dot(n, normalize(float3(-0.25, 0.68, 0.70)))), 14.0);
@@ -66,8 +66,8 @@ static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) 
     const float3 porcelain = mix(float3(0.84, 0.92, 1), float3(1, 0.995, 1),
                                  smoothstep(-1.0, 0.6, uv.y));
     const float3 light = porcelain - float3(0.11, 0.065, 0) * bevel + glint * 0.14;
-    const float aura = 1 - smoothstep(-0.02, 0.095, d);
-    const float3 color = mix(blue + float3(0.13, 0.105, 0.03) * aura, light, coverage);
+    const float aura = 1 - smoothstep(-0.02, 0.15, d);
+    const float3 color = mix(blue + float3(0.18, 0.16, 0.06) * aura, light, coverage);
     return mix(blue, color, u.eyes.w * step(0.7, dot(p.xz, axis)));
 }
 
@@ -210,17 +210,26 @@ static float3 showColor(float3 n, constant SphereUniforms &u, constant float4 *s
 static float3 plinthColor(float3 p, float3 material, float3 palette) {
     const float down = (material.y - p.y) / material.z;
     if (down > 0.9999) return float3(0.018, 0.024, 0.035);
-    // Fade dark mullions before they become subpixel. Derivatives of the radial
-    // direction stay continuous at the back meridian where the angle wraps.
-    const float2 radial = normalize(p.xz);
-    const float angle = atan2(radial.x, radial.y);
-    const float cycles = 96.0 * length(fwidth(radial)) / (2 * M_PI_F);
-    const float ribs = smoothstep(0.66, 0.97, cos(angle * 96)) * (1 - smoothstep(0.18, 0.5, cycles));
-    const float rim = 1 - smoothstep(0.03, 0.25, down);
-    const float glass = smoothstep(0.28, 0.4, down) * (1 - smoothstep(0.76, 0.86, down));
-    const float3 metal = float3(0.036, 0.045, 0.065) + 0.042 * rim;
-    const float3 bounce = 0.20 * sqrt(palette) * (rim + 0.38 * glass * (1 - ribs));
-    return metal + bounce * material.x;
+    // Recessed bays, an overhanging rail and sparse warm service lights.
+    // Integer angular frequencies close at the meridian. Filter the fine
+    // details by the projected bay width before they can shimmer.
+    float2 radial = normalize(p.xz);
+    float bay = atan2(radial.x, radial.y) * 96.0;
+    float footprint = 96.0 * length(fwidth(radial));
+    float detail = 1.0 - smoothstep(0.9, 2.8, footprint);
+    float frame = smoothstep(0.50, 0.96, cos(bay)) * detail;
+    float glazing = smoothstep(0.30, 0.42, down) * (1.0 - smoothstep(0.71, 0.83, down));
+    float fascia = 1.0 - smoothstep(0.04, 0.24, down);
+    float rail = 1.0 - smoothstep(0.025, 0.09, abs(down - 0.20));
+    float reflection = 0.5 + 0.5 * cos(0.125 * bay + 0.7 * sin(0.0625 * bay));
+    float aperture = glazing * (1.0 - frame);
+    float door = smoothstep(0.72, 0.98, cos(bay / 8.0)) * aperture * detail;
+    float3 trim = float3(0.025, 0.032, 0.047) * (0.50 + 0.50 * reflection);
+    float3 lamps = float3(0.65, 0.44, 0.22) * door *
+        (1.0 - smoothstep(0.035, 0.15, abs(down - 0.50)));
+    float3 reflected = sqrt(palette) * material.x *
+        (0.20 * fascia + 0.13 * rail + (0.025 + 0.105 * reflection) * aperture);
+    return trim + lamps * (0.17 + 0.83 * material.x) + reflected;
 }
 
 static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u, constant float4 *seeds) {
@@ -231,9 +240,21 @@ static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u, constan
     const float incidence = saturate(dot(n, eye));
     const float3 housing = float3(0.018, 0.022, 0.035) + float3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
-    const float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
-    const float3 lit = showColor(n, u, seeds) * falloff;
-    return float4(mix(housing, lit, u.material.x), u.viewer.w);
+    // The seams stay attached to the structure while content moves over it.
+    // Projected derivatives suppress the pattern at grazing angles and at range.
+    float latitude = asin(clamp(n.y, -0.99999, 0.99999));
+    float2 radial = n.xz / max(0.001, length(n.xz));
+    float span = length(fwidth(radial));
+    float longitude = atan2(n.x, n.z + 1e-7);
+    float vertical = smoothstep(0.84, 1.0, cos(96.0 * longitude))
+        * (1.0 - smoothstep(0.008, 0.026, span)) * smoothstep(0.08, 0.32, length(n.xz));
+    float rows = 1.0 - smoothstep(0.003, 0.011, fwidth(latitude));
+    float horizontal = smoothstep(0.66, 1.0, cos(260.0 * latitude)) * rows;
+    float panels = 1.0 - 0.018 * vertical - 0.016 * horizontal;
+    float skirt = smoothstep(0.0, 0.045, n.y - u.material.y);
+    float falloff = (0.71 + 0.29 * smoothstep(0.0, 0.82, incidence)) * (0.84 + 0.16 * skirt);
+    float3 lit = showColor(n, u, seeds) * falloff;
+    return float4(mix(housing, lit, u.material.x) * panels, u.viewer.w);
 }
 
 fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
