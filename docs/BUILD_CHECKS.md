@@ -1,6 +1,6 @@
 # Build checks
 
-Run the commands from the repository root. This records the Night Sphere starter baseline at `05ad6fe`.
+Run the commands from the repository root. This guide records the starter baseline at `05ad6fe` and the subsequent Night Sphere checks. See [the README](../README.md) for the first-run guide and final regression summary.
 
 ## Toolchain and targets
 
@@ -265,7 +265,7 @@ python3 -B androidApp/Tests/replay.py
 
 The JVM test reads `fixtures/skyline-replay.json` and exports the production mesh, matrices and GLSL under `androidApp/build/skyline-replay`. The runner links both shader pairs, draws the building offscreen with depth and back-face culling and writes `lock.png`. On the 1920 × 1080 fixture the ten poses passed with peak center error 0.004 px and silhouette error 0.564 px. The iOS checks measured 0.002 px and 0.565 px respectively against the same targets. Both away and behind views were empty. The unanimated return matched the initial pixels exactly. The Android tests also exercise a shifted and rotated reference, stale taps, reset, interrupted tracking and portrait projection.
 
-Device checks remain pending. Verify camera crop and tap alignment in both orientations, including a 180° flip. Pan away and return, cover the lens, resume after backgrounding, clear the reference and repeat the [handheld landmark measurements](IPHONE_FIELD_CHECK.md) on Android. The offscreen check links the external camera shader without sampling a live stream.
+Device checks remain pending. Verify camera crop and tap alignment in both orientations, including a 180° flip. Pan away and return, cover the lens, resume after backgrounding, clear the reference and repeat the motion and lighting route in the [field protocol](IPHONE_FIELD_CHECK.md#android-field-pass). The offscreen check links the external camera shader without sampling a live stream.
 
 ### Android materials and optical replay
 

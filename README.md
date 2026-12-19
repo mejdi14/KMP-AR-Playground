@@ -1,36 +1,76 @@
-This is a Kotlin Multiplatform project targeting Android, iOS.
+# Night Sphere
 
-* [/iosApp](./iosApp/iosApp) contains an iOS application. Even if you’re sharing your UI with Compose Multiplatform,
-  you need this entry point for your iOS app. This is also where you should add SwiftUI code for your project.
+Place a luminous spherical building in the live nighttime skyline. The continuous **Blue Character** and the one-minute **Light Show** share the same locally tracked placement. iOS uses SwiftUI, ARKit and Metal. Android uses Jetpack Compose, ARCore and OpenGL ES. Kotlin Multiplatform shares placement, calibration, settings and animation in `sharedLogic`.
 
-* [/sharedLogic](./sharedLogic/src) is for the code that will be shared between app targets in the project.
-  The most important subfolder is [commonMain](./sharedLogic/src/commonMain/kotlin). If preferred, you
-  can add code to the platform-specific folders here too.
+## Run on iPhone 15 Pro
 
-* [/sharedUI](./sharedUI/src) is for code that will be shared across your Compose Multiplatform applications.
-  It contains several subfolders:
-  - [commonMain](./sharedUI/src/commonMain/kotlin) is for code that’s common for all targets.
-  - Other folders are for Kotlin code that will be compiled for only the platform indicated in the folder name.
-    For example, if you want to use Apple’s CoreCrypto for the iOS part of your Kotlin app,
-    the [iosMain](./sharedUI/src/iosMain/kotlin) folder would be the right place for such calls.
-    Similarly, if you want to edit the Desktop (JVM) specific part, the [jvmMain](./sharedUI/src/jvmMain/kotlin)
-    folder is the appropriate location.
+1. On a Mac with Xcode and the Gradle toolchain, open `iosApp/iosApp.xcodeproj`. Use the `iosApp` scheme. The minimum deployment version is iOS 18.2. Live use requires a physical iPhone with ARKit world tracking and Metal.
+2. Add your Apple account in Xcode. Set `TEAM_ID = YOUR_TEAM_ID` in the ignored `iosApp/Configuration/Local.xcconfig`, substituting your team ID. The target uses automatic signing. If your team needs a unique bundle identifier, set `PRODUCT_BUNDLE_IDENTIFIER` in that same file. Keep signing overrides and identities local.
+3. Connect the iPhone, follow the device and Xcode prompts to trust and prepare it for development, select it as the run destination, and press **Run**. Xcode builds the Kotlin framework through the Gradle wrapper.
+4. Choose **Allow Camera** and grant access. If you previously denied it, enable Camera for Night Sphere in iOS Settings, then return to the app. A simulator can display the unsupported-device screen and run the render replay.
 
-### Running the apps
+## Run on Android
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands and options:
+Use an ARCore-supported phone running Android 7.0 (API 24) or later with OpenGL ES 3 and Google Play Services for AR. The build uses Android SDK 37.1 and the Gradle wrapper's Azul Java 21 daemon toolchain. Configure the SDK with Android Studio or set `sdk.dir` in the ignored `local.properties`.
 
-- Android app: `./gradlew :androidApp:assembleDebug`
-- iOS app: open the [/iosApp](./iosApp) directory in Xcode and run it from there.
+Connect the phone with USB debugging enabled and accept its debugging prompt. Run the Android app from Android Studio or install the debug-signed build from the repository root.
 
-### Running tests
+```sh
+./gradlew :androidApp:installDebug -Pkotlin.compiler.execution.strategy=in-process
+```
 
-Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
+Open Night Sphere, choose **Open camera**, allow camera access and accept the AR service installation or update if prompted. If the permission prompt is unavailable, choose **Open Settings**, grant Camera access and return. If you canceled AR setup, choose **Try again**. An unsupported phone shows a fallback screen.
 
-- Android tests: `./gradlew :sharedUI:testAndroidHostTest :sharedLogic:testAndroidHostTest`
-- iOS tests: `./gradlew :sharedLogic:iosSimulatorArm64Test`
+## Place and calibrate the sphere
 
----
+1. Start with the room lights off and the lens close to clean glass. Block nearby reflections with a dark cloth held out of the camera's view. Move the phone slowly until tracking is ready. Choose a stationary, distinct roof corner near the horizon that you can find again, away from moving vehicles, changing signage and reflected indoor lights.
+2. On iPhone, tap the corner or use **Place at Center** with the reticle over it. On Android, choose **Aim**, then tap the corner or aim the crosshair and choose **Use center**. Estimate the distance to the chosen corner and set the distance slider. Set diameter and elevation, then choose **Lock**. The defaults are 160 m diameter at 500 m. For a first approximation of the reference framing, try 250 m at 500 m. That fills about one-third of the width in the 1920 × 1080 fixture at 1,200 px focal length. Actual framing depends on the lens, orientation and camera crop.
+3. Pan away and come back to the same corner. Use **Unlock** to revise the dimensions or elevation. **Cancel** while editing restores the prior lock. In iOS **Clean View**, use **Show Controls** at bottom right. On Android, exit **Clean view** with a tap or Back.
+4. Scroll the locked panel to reach calibration controls on iPhone. Open **Roofline** and mark the foreground roof corners in order. Extend the trace past both sides of the sphere's glow. Set the approximate range to that roof, then check the edge against a short sideways step. Use **Done** to hide the editor.
+5. On iPhone, open **Lighting**. On Android, choose **Façade** or **Pavement** directly. Mark just the surface that would catch light, fit its width and height, and estimate its range. Tune spill and bloom independently in iPhone **Lighting** before choosing **Done**. On Android, choose **Done** to exit the editor, then adjust the strengths under **Display**. Run the **Light Show** from the display selector and compare the cyan and amber phases. The spill is a manually calibrated video effect. Keep the regions within the intended surfaces.
 
-Learn more about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html)…
-# KMP-AR-Playground
+## Return to a saved view
+
+- **Save.** While locked, choose **Local Preset → Save Preset** on iPhone or **Preset → Save** on Android. Each app keeps one private, local preset excluded from backup. It contains placement, appearance, roofline and lighting calibration. It contains no camera images. On iPhone, optional landmark correction templates live only in memory.
+- **Restore.** Stand near the original spot. Once tracking is ready, choose **Local Preset → Restore Preset** on iPhone or **Preset → Restore** on Android. Tap the original corner using the same view as before. The new session uses that tap to restore and lock everything, including the original elevation. If the scene shifts during live use, use **Realign Landmark** on iPhone or **Realign** on Android and tap the same corner again.
+- **Remove.** Choose **Local Preset → Delete Preset** on iPhone or **Preset → Delete** on Android and confirm. Use **Reset** on iPhone or **Clear** on Android to remove the current placement separately.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Tracking pauses or the sphere disappears | Return to a detailed part of the original skyline, keep the phone steady and reduce reflections. If tracking cannot recover, use **Recalibrate** when iOS offers it, or **Clear** and place again on Android. |
+| The sphere drifts against the skyline | First realign manually from the original viewpoint. iPhone also offers opt-in **Landmark correction · Beta**. Start from a good lock with a broad, stationary skyline and compare it with correction off. Android uses manual realignment. |
+| Roof edge or spill slides during a step | Recheck the proxy range and the marked regions. A single range approximates each trace or patch, so different building depths remain a limit. |
+| Build cannot resolve Android Gradle Plugin or access local build tools | See the IPv6 workaround, SDK setup and host access notes in [Build checks](docs/BUILD_CHECKS.md). |
+
+## Reproduce the checks
+
+Run from the repository root. Boot an arm64 iOS simulator for the Kotlin simulator tests and Metal replay.
+
+```sh
+./gradlew :androidApp:assembleDebug :androidApp:testDebugUnitTest :androidApp:lintDebug \
+  :sharedLogic:testAndroidHostTest :sharedUI:testAndroidHostTest \
+  :sharedLogic:iosSimulatorArm64Test -Pkotlin.compiler.execution.strategy=in-process
+
+xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$PWD/build/ios-baseline" CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= build
+
+SIMCTL_CHILD_MTL_DEBUG_LAYER=1 iosApp/Tests/replay.sh
+python3 -B androidApp/Tests/replay.py
+```
+
+Use `-destination 'generic/platform=iOS'` for an unsigned device build. The optional Android replay uses Python 3, NumPy and SwiftShader from the Android SDK Emulator package on macOS. FFmpeg is optional for generating the iOS review sheet and playing raw frames. On a signed iPhone, use Instruments for frame pacing, memory and GPU profiling. Keep private captures, traces and generated builds outside Git.
+
+- [Build checks](docs/BUILD_CHECKS.md) records synthetic results and additional commands.
+- [iPhone 15 Pro field check](docs/IPHONE_FIELD_CHECK.md) gives the pending handheld, reflection, tracking recovery and performance protocol.
+- [Coordinates](docs/COORDINATES.md) describes the native camera and shared placement conventions.
+
+## Delivery status and assets
+
+Unsigned iOS simulator and device builds passed, and the simulator reached the unsupported-camera screen. Android debug assembly passed. The Gradle results cover 81 passing test executions across Android host and iOS simulator targets. Android lint completed with 0 errors, 11 warnings and 1 hint. The Metal and SwiftShader replays passed the 1920 × 1080 synthetic one-pixel lock target and returned to their initial unanimated frames after a pan.
+
+Physical iPhone installation is pending provisioning. No physical Android device run was performed. Live camera alignment, handheld drift through the apartment glass, native permission dialogs, performance, thermal behavior and Android device compatibility remain to be tested. The sphere relies on local visual tracking, and repeat visits require a landmark tap.
+
+The geometry, eyes, animation and lighting were authored procedurally for this project. The Android launcher icons are inherited starter resources. There are no added third-party art assets or asset-specific license requirements. The reference video and private skyline footage are excluded from the app and repo. Runtime AR depends on the platform camera and tracking services after setup.
