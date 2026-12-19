@@ -188,7 +188,7 @@ internal class AndroidArHost(
             val active = ArRenderSession(current, ++resumeGeneration)
             running = active
             experience.update { updateTracking(TrackingStatus.INITIALIZING) }
-            val hostSurface = surface ?: AndroidArSurface(activity, AndroidArCameraRenderer()) { failed, error ->
+            val hostSurface = surface ?: AndroidArSurface(activity, AndroidArCameraRenderer(experience)) { failed, error ->
                 if (running === failed) fail(error)
             }.also { surface = it }
             hostSurface.resume(active)
@@ -222,6 +222,7 @@ internal class AndroidArHost(
         stopRendering()?.let { Log.w("NightSphereAR", "AR session could not pause", it) }
         val invalid = session ?: return
         session = null
+        surface = null
         experience.resetWorld()
         closingSession = true
         // Closing the native session can block while it releases its resources.

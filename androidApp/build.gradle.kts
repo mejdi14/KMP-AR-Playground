@@ -22,6 +22,7 @@ dependencies {
     implementation(libs.compose.uiToolingPreview)
     debugImplementation(libs.compose.uiTooling)
     testImplementation(kotlin("test-junit"))
+    testImplementation(libs.kotlinx.serialization.json)
 }
 
 android {
@@ -60,4 +61,12 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+tasks.withType<Test>().configureEach {
+    inputs.file(rootProject.file("fixtures/skyline-replay.json"))
+    val folder = if (name == "testDebugUnitTest") "skyline-replay" else "skyline-replay-$name"
+    val replay = layout.buildDirectory.dir(folder)
+    outputs.dir(replay)
+    systemProperty("skyline.replayDir", replay.get().asFile.absolutePath)
 }

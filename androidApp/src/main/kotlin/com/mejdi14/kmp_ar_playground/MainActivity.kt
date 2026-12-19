@@ -38,7 +38,11 @@ class MainActivity : ComponentActivity() {
                 onRequestCamera = ::requestCameraPermission,
                 onOpenSettings = ::openAppSettings,
                 onAim = { arHost.experience.update { beginAiming() } },
-                onTap = arHost.experience::aimAt,
+                onTap = { x, y ->
+                    arHost.surface?.let {
+                        arHost.experience.aimAt(x, y, it.currentViewport(), System.nanoTime())
+                    }
+                },
                 onLock = { arHost.experience.update { lock() } },
                 onAdjust = { arHost.experience.update { beginAdjusting() } },
                 onCancel = { arHost.experience.update { cancel() } },

@@ -254,3 +254,15 @@ JAVA_TOOL_OPTIONS='-Djava.net.preferIPv6Addresses=true' ./gradlew \
 ```
 
 The Android host tests exercise the permission decisions and the shared control flow through the native host state. On a device, start from a fresh install and check denial, repeated denial, Settings recovery, canceled service installation, background and foreground, and rotation after a lock. A host test run does not exercise Android’s system dialogs or the camera.
+
+### Android world-lock replay
+
+After the Android host tests above, run the following command on macOS with the Android SDK emulator package installed. Set `ANDROID_HOME` if the SDK lives outside `/opt/android-sdk`. This loads SwiftShader from `emulator/lib64/gles_angle` directly and requires no running emulator or camera.
+
+```sh
+python3 -B androidApp/Tests/replay.py
+```
+
+The JVM test reads `fixtures/skyline-replay.json` and exports the production mesh, matrices and GLSL under `androidApp/build/skyline-replay`. The runner links both shader pairs, draws the building offscreen with depth and back-face culling and writes `lock.png`. On the 1920 × 1080 fixture the ten poses passed with peak center error 0.004 px and silhouette error 0.564 px. The iOS checks measured 0.002 px and 0.565 px respectively against the same targets. Both away and behind views were empty. The unanimated return matched the initial pixels exactly. The Android tests also exercise a shifted and rotated reference, stale taps, reset, interrupted tracking and portrait projection.
+
+Device checks remain pending. Verify camera crop and tap alignment in both orientations, including a 180° flip. Pan away and return, cover the lens, resume after backgrounding, clear the reference and repeat the [handheld landmark measurements](IPHONE_FIELD_CHECK.md) on Android. The offscreen check links the external camera shader without sampling a live stream.

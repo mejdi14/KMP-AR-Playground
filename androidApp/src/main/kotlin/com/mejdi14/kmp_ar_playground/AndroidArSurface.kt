@@ -9,7 +9,6 @@ import android.os.Looper
 import android.view.Surface
 import com.google.ar.core.Session
 import com.google.ar.core.exceptions.CameraNotAvailableException
-import com.google.ar.core.exceptions.FatalException
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -22,17 +21,6 @@ internal class ArRenderSession(val session: Session, val resumeGeneration: Long)
 internal interface AndroidArRenderer {
     fun onSurfaceCreated()
     fun draw(running: ArRenderSession, viewport: ArViewport)
-}
-
-// The camera texture and world render pass are integrated in T20.
-internal class AndroidArCameraRenderer : AndroidArRenderer {
-    override fun onSurfaceCreated() {
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
-    }
-
-    override fun draw(running: ArRenderSession, viewport: ArViewport) {
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-    }
 }
 
 internal class AndroidArSurface(
@@ -80,7 +68,7 @@ internal class AndroidArSurface(
                     renderer.draw(current, viewport)
                 } catch (failure: CameraNotAvailableException) {
                     reportFailure(current, failure)
-                } catch (failure: FatalException) {
+                } catch (failure: RuntimeException) {
                     reportFailure(current, failure)
                 }
             }
@@ -97,6 +85,8 @@ internal class AndroidArSurface(
         displayManager.unregisterDisplayListener(displayListener)
         super.onDetachedFromWindow()
     }
+
+    fun currentViewport() = ArViewport(display?.rotation ?: rotation, width, height)
 
     fun resume(session: ArRenderSession) {
         updateRotation()
