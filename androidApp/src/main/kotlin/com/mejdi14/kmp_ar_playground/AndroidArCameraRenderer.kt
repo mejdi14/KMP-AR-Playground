@@ -1,5 +1,6 @@
 package com.mejdi14.kmp_ar_playground
 
+import android.content.res.AssetManager
 import android.opengl.GLES30.*
 import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
@@ -9,7 +10,7 @@ import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotTrackingException
 
 /** One renderer per ARCore session. The local reference and playback survive an EGL context loss. */
-internal class AndroidArCameraRenderer(private val state: AndroidNightSphereState) : AndroidArRenderer {
+internal class AndroidArCameraRenderer(private val state: AndroidNightSphereState, private val assets: AssetManager) : AndroidArRenderer {
     private val skyline = AndroidSkyline()
     private val clock = FrameClock()
     private var graphics: SkylineGl? = null
@@ -28,7 +29,8 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
 
     override fun draw(running: ArRenderSession, viewport: ArViewport) {
         val session = running.session
-        val gl = graphics ?: SkylineGl().also { graphics = it }
+        val gl = graphics ?: assets.open("Scan.h").bufferedReader().use { SkylineGl(it.readText()) }
+            .also { graphics = it }
         if (generation != running.resumeGeneration) {
             skyline.animation.pause()
             session.setCameraTextureName(gl.texture)
@@ -41,6 +43,7 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
             geometry = viewport
         }
         if (changed || world != state.world) {
+            state.rescan()
             clock.invalidate()
             state.submit(world, null)
             if (world != state.world) {
@@ -77,14 +80,19 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
         val calibration = skyline.calibrate(pose, anchor.pose, viewport) ?: return lose(gl, TrackingStatus.LIMITED)
         val snapshot = state.trackedFrame(world, viewport, now) ?: return
         val visibility = clock.visibility(true)
-        if (snapshot.placement == null || snapshot.aligning) {
+        val seconds = clock.receivedNs / 1e9
+        val scan = if (snapshot.scanPhase != null) {
+            val luma = if (state.needsImage(seconds)) frame.scanLuma() else null
+            state.scanFrame(world, snapshot.alignmentRevision, calibration, seconds, luma)
+        } else null
+        if (snapshot.placement == null || snapshot.aligning || scan?.showBuilding == false) {
             skyline.animation.pause()
-            gl.background()
+            if (scan != null) gl.scan(viewport, scan) else gl.background()
         } else {
             skyline.prepare(snapshot, frame.timestamp / 1e9, visibility)
-            gl.building(skyline, viewport, snapshot)
+            gl.building(skyline, viewport, snapshot, scan)
         }
-        state.submit(world, SubmittedCamera(calibration, viewport, clock.receivedNs, snapshot.alignmentRevision))
+        state.submit(world, SubmittedCamera(calibration, viewport, clock.receivedNs, snapshot.alignmentRevision, scan))
     }
 
     private fun localReference(session: Session, pose: Pose): Anchor? = try {

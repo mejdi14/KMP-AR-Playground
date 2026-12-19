@@ -22,6 +22,8 @@ internal data class AndroidExperienceSnapshot(
     val aligning: Boolean,
     val alignmentRevision: Long,
     val tapFailed: Boolean,
+    val scanPhase: ScanPhase?,
+    val scanPercent: Int,
 ) {
     // The GL surface can retain its last buffer across a pause. Limited and
     // relocalizing frames still carry fresh camera imagery for recovery.
@@ -37,6 +39,7 @@ internal class SubmittedCamera(
     val viewport: ArViewport,
     val receivedNs: Long,
     val alignmentRevision: Long,
+    val scan: ScanFrame? = null,
 ) {
     fun matches(current: ArViewport, now: Long) =
         viewport == current && now - receivedNs in 0..FRAME_TIMEOUT_NS
@@ -62,11 +65,58 @@ internal class AndroidNightSphereState {
     private var roofGuide = false
     private var selected = -1
     private var spillGuide: SpillSurface? = null
+    private var scan = SkylineScan()
+    private var scanPhase: ScanPhase? = ScanPhase.MAPPING
+    private var scanPercent = 0
     private val mutableSnapshot = MutableStateFlow(experience.snapshot())
     val snapshot = mutableSnapshot.asStateFlow()
 
+    private fun restartScan() {
+        scan = SkylineScan()
+        scanPhase = if (experience.mode == InteractionMode.SCANNING) ScanPhase.MAPPING else null
+        scanPercent = 0
+        aimPoint = null
+        submitted = null
+        tapFailed = false
+        alignmentRevision++
+    }
+
+    fun rescan() = synchronized(lock) {
+        if (experience.mode == InteractionMode.SCANNING) {
+            restartScan()
+            publish()
+        }
+    }
+
+    fun needsImage(seconds: Double) = synchronized(lock) {
+        scanPhase == ScanPhase.MAPPING && scan.needsImage(seconds)
+    }
+
+    fun scanFrame(world: Long, revision: Long, camera: PlacementCamera, seconds: Double, luma: ByteArray?) =
+        synchronized(lock) {
+            if (world != this.world || revision != alignmentRevision || scanPhase == null ||
+                experience.tracking != TrackingStatus.TRACKING
+            ) return@synchronized null
+            val frame = scan.advance(camera, seconds, systemReducedMotion || experience.settings.reducedMotion, luma)
+            scanPhase = frame.phase.takeUnless { it == ScanPhase.FINISHED }
+            scanPercent = frame.percent
+            publish()
+            frame.takeUnless { scanPhase == null || scanPhase == ScanPhase.WEAK }
+        }
+
     fun <T> update(action: NightSphereExperience.() -> T): T = synchronized(lock) {
+        val wasTracking = experience.tracking == TrackingStatus.TRACKING
+        val oldMode = experience.mode
         val result = experience.action()
+        if (oldMode != experience.mode && experience.mode == InteractionMode.SCANNING ||
+            scanPhase != null && wasTracking && experience.tracking != TrackingStatus.TRACKING
+        ) {
+            restartScan()
+        } else if (oldMode == InteractionMode.SCANNING && experience.mode != oldMode) {
+            // Entering manual aim can reuse a fresh camera, but never a hologram tap.
+            scanPhase = null
+            if (submitted?.scan != null) submitted = null
+        }
         if (experience.tracking != TrackingStatus.TRACKING) {
             submitted = null
             if (aligning) endAlignment()
@@ -129,6 +179,7 @@ internal class AndroidNightSphereState {
         }
         aimPoint = null
         tapFailed = false
+        scanPhase = null
         aligning = true
         alignmentRevision++
         restoring = preset
@@ -142,7 +193,10 @@ internal class AndroidNightSphereState {
         restoring = null
         aimPoint = null
         tapFailed = false
-        if (experience.placement == null) experience.cancel()
+        if (experience.placement == null) {
+            experience.cancel()
+            restartScan()
+        }
     }
 
     fun cancelEdit() = update {
@@ -153,14 +207,16 @@ internal class AndroidNightSphereState {
         if (this.world != world) return@synchronized
         // A draw that started before the sphere was hidden can finish after
         // Realign. Neither that draw nor the previous lock is a valid tap target.
-        if (frame != null && frame.alignmentRevision != alignmentRevision) return@synchronized
+        if (frame != null && (frame.alignmentRevision != alignmentRevision ||
+                frame.scan != null && scanPhase == null)
+        ) return@synchronized
         submitted = frame
         if (frame == null) aimPoint = null
     }
 
     fun aimAt(x: Float, y: Float, viewport: ArViewport, now: Long) = synchronized(lock) {
         if (experience.tracking != TrackingStatus.TRACKING ||
-            !(experience.mode == InteractionMode.AIMING || aligning || roofGuide || spillGuide != null)
+            !(scanPhase == ScanPhase.CHOOSING || experience.mode == InteractionMode.AIMING || aligning || roofGuide || spillGuide != null)
         ) return@synchronized
         val frame = submitted
         if (frame == null || frame.alignmentRevision != alignmentRevision ||
@@ -181,10 +237,20 @@ internal class AndroidNightSphereState {
         val point = aimPoint
         aimPoint = null
         if (point != null) {
-            val selection = if (point.frame.matches(viewport, now)) point.frame.camera.place(
-                point.x.toDouble() * viewport.width, point.y.toDouble() * viewport.height, PlacementParameters.DEFAULT,
-            ) else null
-            tapFailed = selection == null || !applyTap(selection)
+            val x = point.x.toDouble() * viewport.width
+            val y = point.y.toDouble() * viewport.height
+            tapFailed = when {
+                !point.frame.matches(viewport, now) || point.frame.alignmentRevision != alignmentRevision -> true
+                scanPhase == ScanPhase.CHOOSING -> {
+                    val choice = point.frame.scan?.let { scan.choose(it, x, y, now / 1e9) }
+                    if (choice != null && experience.beginAiming() && experience.place(choice) && experience.lock()) {
+                        scanPhase = ScanPhase.REVEALING
+                        restartPlayback()
+                        false
+                    } else true
+                }
+                else -> point.frame.camera.place(x, y, PlacementParameters.DEFAULT)?.let(::applyTap) != true
+            }
         }
         publish()
         mutableSnapshot.value
@@ -217,6 +283,7 @@ internal class AndroidNightSphereState {
         world++
         beginReset()
         finishReset()
+        restartScan()
     }
 
     private fun publish() {
@@ -225,7 +292,9 @@ internal class AndroidNightSphereState {
             playbackRevision++
             paused = false
         }
-        if (previous.mode != experience.mode || previous.tracking != experience.tracking ||
+        if (previous.scanPhase != scanPhase || previous.scanPercent != scanPercent ||
+            previous.alignmentRevision != alignmentRevision ||
+            previous.mode != experience.mode || previous.tracking != experience.tracking ||
             previous.placement !== experience.placement || previous.style != experience.style ||
             previous.settings != experience.settings || previous.roofline !== experience.roofline ||
             previous.canUndoRoofline != experience.canUndoRoofline ||
@@ -244,6 +313,6 @@ internal class AndroidNightSphereState {
         AndroidExperienceSnapshot(
             mode, tracking, placement, style, settings, roofline, recipient(SpillSurface.FACADE),
             recipient(SpillSurface.PAVEMENT), canUndoRoofline, paused, playbackRevision,
-            systemReducedMotion, roofGuide, selected, spillGuide, aligning, alignmentRevision, tapFailed,
+            systemReducedMotion, roofGuide, selected, spillGuide, aligning, alignmentRevision, tapFailed, scanPhase, scanPercent,
         )
 }

@@ -184,7 +184,7 @@ internal class AndroidArHost(
             val active = ArRenderSession(current, ++resumeGeneration)
             running = active
             experience.update { updateTracking(TrackingStatus.INITIALIZING) }
-            val hostSurface = surface ?: AndroidArSurface(activity, AndroidArCameraRenderer(experience)) { failed, error ->
+            val hostSurface = surface ?: AndroidArSurface(activity, AndroidArCameraRenderer(experience, activity.assets)) { failed, error ->
                 if (running === failed) fail(error)
             }.also { surface = it }
             hostSurface.resume(active)

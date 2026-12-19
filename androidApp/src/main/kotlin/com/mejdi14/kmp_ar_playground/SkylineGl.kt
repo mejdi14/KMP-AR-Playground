@@ -80,7 +80,7 @@ private fun arrayObject(points: FloatArray, size: Int, indices: ShortArray? = nu
 }
 
 /** Owned by one EGL context. Allocate on the first frame and replace on context loss. */
-internal class SkylineGl {
+internal class SkylineGl(scanSource: String) {
     val corners = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     val uv = FloatArray(8)
     val texture: Int
@@ -101,7 +101,9 @@ internal class SkylineGl {
     private val projection = glGetUniformLocation(roof, "clip")
     private val reduce = program(NightShaders.QUAD, NightShaders.REDUCE)
     private val first = glGetUniformLocation(reduce, "first")
-    private val composite = program(NightShaders.QUAD, NightShaders.COMPOSITE)
+    private val composite = program(NightShaders.QUAD, NightShaders.composite(scanSource))
+    private val scanData = glGetUniformLocation(composite, "scan[0]")
+    private val inactiveScan = FloatArray(60)
     private val optics = glGetUniformLocation(composite, "optics")
     private val tint = glGetUniformLocation(composite, "tint")
     private val compositeRoof = glGetUniformLocation(composite, "hasRoof")
@@ -154,7 +156,7 @@ internal class SkylineGl {
         glBindVertexArray(0)
     }
 
-    fun building(scene: AndroidSkyline, viewport: ArViewport, snapshot: AndroidExperienceSnapshot) {
+    private fun capture(viewport: ArViewport): OpticalTargets {
         val width = viewport.width
         val height = viewport.height
         val previous = buffers
@@ -167,6 +169,22 @@ internal class SkylineGl {
         // Render the external image once. ES 3 devices need not support external samplers in ESSL 3.
         targets.camera.bind()
         background()
+        return targets
+    }
+
+    fun scan(viewport: ArViewport, frame: ScanFrame) {
+        val targets = capture(viewport)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glUseProgram(composite)
+        targets.camera.sample(0)
+        glUniform4fv(scanData, 15, frame.uniforms, 0)
+        glDrawArrays(GL_TRIANGLES, 0, 3)
+    }
+
+    fun building(scene: AndroidSkyline, viewport: ArViewport, snapshot: AndroidExperienceSnapshot, scan: ScanFrame?) {
+        val width = viewport.width
+        val height = viewport.height
+        val targets = capture(viewport)
         val n = snapshot.roofline.count
         if (n > 0) {
             glUseProgram(roof)
@@ -223,6 +241,7 @@ internal class SkylineGl {
         (if (bloom) targets.levels.last() else shell).sample(3)
         mask.sample(4)
         scene.uniforms[27] = if (targets.compact) -1f else 1f
+        glUniform4fv(scanData, 15, scan?.uniforms ?: inactiveScan, 0)
         glUniform4fv(optics, 1, scene.uniforms, 24)
         glUniform4fv(tint, 1, scene.uniforms, 28)
         glUniform1i(compositeRoof, hasRoof)

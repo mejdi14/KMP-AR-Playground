@@ -82,7 +82,7 @@ class AndroidMaterialTest {
         out.resolve("reduce.vert").writeText(NightShaders.QUAD)
         out.resolve("reduce.frag").writeText(NightShaders.REDUCE)
         out.resolve("composite.vert").writeText(NightShaders.QUAD)
-        out.resolve("composite.frag").writeText(NightShaders.COMPOSITE)
+        out.resolve("composite.frag").writeText(NightShaders.composite(File(System.getProperty("skyline.scanShader")).readText()))
         out.resolve("roof.vert").writeText(NightShaders.ROOF_VERTEX)
         out.resolve("roof.frag").writeText(NightShaders.ROOF)
         floats("seeds", formSeeds())

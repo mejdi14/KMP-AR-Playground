@@ -26,6 +26,7 @@ dependencies {
 }
 
 android {
+    sourceSets["main"].assets.directories.add(rootProject.file("shaders").absolutePath)
     namespace = "com.mejdi14.kmp_ar_playground"
     compileSdk {
         version = release(libs.versions.android.compileSdk.get().toInt()) {
@@ -65,6 +66,9 @@ android {
 
 tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("fixtures/skyline-replay.json"))
+    val scan = rootProject.file("shaders/Scan.h")
+    inputs.file(scan)
+    systemProperty("skyline.scanShader", scan.absolutePath)
     val folder = if (name == "testDebugUnitTest") "skyline-replay" else "skyline-replay-$name"
     val replay = layout.buildDirectory.dir(folder)
     outputs.dir(replay)

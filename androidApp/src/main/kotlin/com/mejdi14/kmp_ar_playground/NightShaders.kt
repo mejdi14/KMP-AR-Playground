@@ -331,7 +331,8 @@ void main() {
 }
 """
 
-    const val COMPOSITE = HEADER + """
+    fun composite(scanSource: String) = HEADER + scanSource + """
+uniform vec4 scan[15];
 in vec2 uv;
 uniform sampler2D camera, building, tight, wide, roof;
 uniform bool hasRoof;
@@ -430,7 +431,24 @@ vec3 composite(vec3 rgb) {
     return clamp(encoded + grain * amount, 0.0, 1.0);
 }
 void main() {
-    outputColor = vec4(composite(texelFetch(camera, ivec2(gl_FragCoord.xy), 0).rgb), 1.);
+    vec3 rgb = texelFetch(camera, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (scan[0].x <= 0.) {
+        outputColor = vec4(composite(rgb), 1.);
+        return;
+    }
+    vec2 p = vec2(gl_FragCoord.x, scan[0].y - gl_FragCoord.y);
+    float contrast = 0.;
+    if (scan[1].x > 0.) {
+        vec2 delta = 2.5 / scan[0].xy;
+        for (int i = 0; i < 4; i++) {
+            vec2 d = i < 2 ? vec2(delta.x, 0.) : vec2(0., delta.y);
+            vec3 diff = rgb - textureLod(camera, uv + (i % 2 == 1 ? d : -d), 0.).rgb;
+            contrast = max(contrast, abs(dot(diff, vec3(.299,.587,.114))));
+        }
+    }
+    float reveal = revealMask(p, scan);
+    vec3 wire = scanColor(rgb, p, contrast, scan);
+    outputColor = vec4(reveal > 0. ? mix(wire, composite(rgb), reveal) : wire, 1.);
 }
 """
 }

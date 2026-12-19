@@ -85,6 +85,13 @@ internal fun BoxScope.SkylineControls(
         }.pointerInput(Unit) { detectTapGestures { panel = Panel.HOME } })
         return
     }
+    if (scene.scanPhase != null && scene.tracking == TrackingStatus.TRACKING && panel == Panel.HOME) {
+        ScanControls(scene, state, surface) {
+            panel = Panel.PRESET
+            fileAction()
+        }
+        return
+    }
     if (choosing || editing) {
         Box(Modifier.fillMaxSize().pointerInput(scene.mode, scene.aligning, scene.roofGuide, scene.selected, scene.spillGuide) {
             detectTapGestures {
@@ -193,6 +200,51 @@ internal fun BoxScope.SkylineControls(
                     }
                 }) { Text("Confirm") }
             }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun BoxScope.ScanControls(
+    scene: AndroidExperienceSnapshot,
+    state: AndroidNightSphereState,
+    surface: AndroidArSurface,
+    onPreset: () -> Unit,
+) {
+    val phase = scene.scanPhase ?: return
+    if (phase == ScanPhase.CHOOSING) {
+        Box(Modifier.fillMaxSize().pointerInput(state, surface) {
+            detectTapGestures { point ->
+                val view = surface.currentViewport()
+                if (size.width == view.width && size.height == view.height) {
+                    state.aimAt(point.x / size.width, point.y / size.height, view, System.nanoTime())
+                }
+            }
+        })
+    }
+    Surface(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(12.dp),
+        shape = MaterialTheme.shapes.extraLarge, color = Color.Black.copy(alpha = .55f)) {
+        Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            when (phase) {
+                ScanPhase.MAPPING -> {
+                    Text("Mapping skyline    " + scene.scanPercent + "%")
+                    LinearProgressIndicator(progress = { scene.scanPercent / 100f },
+                        modifier = Modifier.padding(top = 8.dp).width(185.dp), color = Color.White)
+                }
+                ScanPhase.WEAK -> Text("Frame more lit roof edges and hold steady, or place manually.")
+                ScanPhase.REVEALING -> Text("✓  Position locked", color = Color(0xff70ffdc))
+                else -> Text(if (scene.tapFailed) "Tap a numbered circle or sphere" else "Tap a location")
+            }
+        }
+    }
+    if (phase != ScanPhase.REVEALING) {
+        Surface(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(10.dp),
+            color = Color.Black.copy(alpha = .68f), shape = MaterialTheme.shapes.extraLarge) {
+            Actions {
+                Action("Rescan") { state.rescan() }
+                Action("Aim manually") { state.update { beginAiming() } }
+                Action("Preset", click = onPreset)
+            }
+        }
     }
 }
 
