@@ -38,11 +38,11 @@ class AndroidArHostTest {
     }
 
     private val viewport = ArViewport(0, 1920, 1080)
-    private fun submitted(x: Double = 0.0) = SubmittedCamera(
+    private fun submitted(x: Double = 0.0, revision: Long = 0L) = SubmittedCamera(
         PlacementCamera.create(
             WorldPoint.create(x, 0.0, 0.0)!!, 0.0, 0.0, 0.0, 1.0,
             1920.0, 1080.0, 1.25, 2.2, 0.0, 0.0, 0.5, 3000.0,
-        )!!, viewport, 1L,
+        )!!, viewport, 1L, revision,
     )
 
     private fun aiming() = AndroidNightSphereState().apply {
@@ -135,6 +135,22 @@ class AndroidArHostTest {
     }
 
     @Test
+    fun realignmentRejectsCoveredAndLateFramesFromAPreviousAttempt() {
+        val state = locked()
+        val original = state.snapshot.value.placement
+        assertTrue(state.align())
+        val first = state.snapshot.value.alignmentRevision
+        assertTrue(state.tap(0.7f).tapFailed)
+        state.cancelEdit()
+        assertTrue(state.align())
+        state.submit(0, submitted(revision = first))
+        assertEquals(original, state.tap(0.7f).placement)
+        assertTrue(state.snapshot.value.aligning)
+        state.submit(0, submitted(revision = state.snapshot.value.alignmentRevision))
+        assertTrue(original != state.tap(0.7f).placement)
+    }
+
+    @Test
     fun correctionCancelInterruptionAndWorldResetInvalidateSelection() {
         val state = locked()
         val original = state.snapshot.value.placement
@@ -147,8 +163,8 @@ class AndroidArHostTest {
         state.update { updateTracking(TrackingStatus.INTERRUPTED) }
         assertTrue(!state.snapshot.value.aligning)
         assertEquals(original, state.trackedFrame(0, viewport, 6L)!!.placement)
-        state.submit(0, submitted())
         assertTrue(state.align())
+        state.submit(0, submitted(revision = state.snapshot.value.alignmentRevision))
         assertTrue(original != state.tap(0.7f).placement)
         assertTrue(state.align())
         state.resetWorld()
@@ -176,11 +192,11 @@ class AndroidArHostTest {
             assertEquals(InteractionMode.SCANNING, fresh.snapshot.value.mode)
             fresh.trackedFrame(0, viewport, 2L)
             assertTrue(fresh.align(preset))
-            fresh.submit(0, submitted(2.0))
+            fresh.submit(0, submitted(2.0, fresh.snapshot.value.alignmentRevision))
             fresh.aimAt(0.5f, 0.5f, viewport, 3L)
             assertNull(fresh.trackedFrame(0, viewport, FRAME_TIMEOUT_NS + 2)!!.placement)
             assertTrue(fresh.snapshot.value.aligning)
-            fresh.submit(0, submitted(2.0))
+            fresh.submit(0, submitted(2.0, fresh.snapshot.value.alignmentRevision))
             val restored = fresh.tap()
             assertEquals(InteractionMode.LOCKED, restored.mode)
             assertEquals(2.0, restored.placement!!.origin.xMeters)

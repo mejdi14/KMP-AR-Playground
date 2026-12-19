@@ -20,6 +20,7 @@ internal data class AndroidExperienceSnapshot(
     val selected: Int,
     val spillGuide: SpillSurface?,
     val aligning: Boolean,
+    val alignmentRevision: Long,
     val tapFailed: Boolean,
 )
 
@@ -27,6 +28,7 @@ internal class SubmittedCamera(
     val camera: PlacementCamera,
     val viewport: ArViewport,
     val receivedNs: Long,
+    val alignmentRevision: Long,
 ) {
     fun matches(current: ArViewport, now: Long) =
         viewport == current && now - receivedNs in 0..FRAME_TIMEOUT_NS
@@ -43,6 +45,7 @@ internal class AndroidNightSphereState {
     private var submitted: SubmittedCamera? = null
     private var aimPoint: AndroidAimPoint? = null
     private var aligning = false
+    private var alignmentRevision = 0L
     private var restoring: SkylinePreset? = null
     private var tapFailed = false
     private var paused = false
@@ -119,6 +122,7 @@ internal class AndroidNightSphereState {
         aimPoint = null
         tapFailed = false
         aligning = true
+        alignmentRevision++
         restoring = preset
         publish()
         true
@@ -126,6 +130,7 @@ internal class AndroidNightSphereState {
 
     private fun endAlignment() {
         aligning = false
+        alignmentRevision++
         restoring = null
         aimPoint = null
         tapFailed = false
@@ -138,6 +143,9 @@ internal class AndroidNightSphereState {
 
     fun submit(world: Long, frame: SubmittedCamera?) = synchronized(lock) {
         if (this.world != world) return@synchronized
+        // A draw that started before the sphere was hidden can finish after
+        // Realign. Neither that draw nor the previous lock is a valid tap target.
+        if (frame != null && frame.alignmentRevision != alignmentRevision) return@synchronized
         submitted = frame
         if (frame == null) aimPoint = null
     }
@@ -147,7 +155,9 @@ internal class AndroidNightSphereState {
             !(experience.mode == InteractionMode.AIMING || aligning || roofGuide || spillGuide != null)
         ) return@synchronized
         val frame = submitted
-        if (frame == null || !frame.matches(viewport, now) || x !in 0f..1f || y !in 0f..1f) {
+        if (frame == null || frame.alignmentRevision != alignmentRevision ||
+            !frame.matches(viewport, now) || x !in 0f..1f || y !in 0f..1f
+        ) {
             aimPoint = null
             tapFailed = true
             publish()
@@ -226,6 +236,6 @@ internal class AndroidNightSphereState {
         AndroidExperienceSnapshot(
             mode, tracking, placement, style, settings, roofline, recipient(SpillSurface.FACADE),
             recipient(SpillSurface.PAVEMENT), canUndoRoofline, paused, playbackRevision,
-            systemReducedMotion, roofGuide, selected, spillGuide, aligning, tapFailed,
+            systemReducedMotion, roofGuide, selected, spillGuide, aligning, alignmentRevision, tapFailed,
         )
 }

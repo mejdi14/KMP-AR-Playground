@@ -84,7 +84,7 @@ internal class AndroidArCameraRenderer(private val state: AndroidNightSphereStat
             skyline.prepare(snapshot, frame.timestamp / 1e9, visibility)
             gl.building(skyline, viewport, snapshot)
         }
-        state.submit(world, SubmittedCamera(calibration, viewport, clock.receivedNs))
+        state.submit(world, SubmittedCamera(calibration, viewport, clock.receivedNs, snapshot.alignmentRevision))
     }
 
     private fun localReference(session: Session, pose: Pose): Anchor? = try {

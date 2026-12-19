@@ -96,7 +96,7 @@ class AndroidSkylineTest {
                 val tap = replay.vector("tap")
                 state.trackedFrame(0, viewport, now)
                 state.update { beginAiming() }
-                state.submit(0, SubmittedCamera(camera, viewport, now))
+                state.submit(0, SubmittedCamera(camera, viewport, now, state.snapshot.value.alignmentRevision))
                 state.aimAt(tap[0] / w, tap[1] / h, viewport, now)
                 state.trackedFrame(0, viewport, now)
                 assertTrue(state.update { lock() })
