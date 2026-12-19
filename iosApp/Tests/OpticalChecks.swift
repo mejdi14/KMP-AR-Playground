@@ -190,6 +190,20 @@ struct OpticalChecks {
         let returned = try render(strength: 0, spill: wallOnly, background: gray)
         precondition(returned == home)
         print("Spill passed. Palette, power, texture, protected pixels, shell coverage, roll, yaw and return.")
+        let show = CharacterAnimation(seed: 14)
+        show.style = .lightShow
+        for time in [0.0, 0.7, 9.5, 11, 13.5, 19, 25, 26.75, 28, 29.5, 31, 35, 39, 43, 50, 54, 56.5, 59, 59.99, 60, 60.7] {
+            show.update(timestampSeconds: time)
+            let sample = SphereDisplay(character: show)
+            let frame = try render("show-\(time)", display: sample, spill: spill)
+            if time == 0 || time == 59.99 || time == 60 { precondition(frame == dark) }
+            if time == 0.7 || time == 60.7 { precondition(frame == blue) }
+            let wallPixel = frame[600 * width + 620]
+            if time == 35 { precondition(wallPixel & 255 > (wallPixel >> 8) & 255) }
+            if time == 39 { precondition(frame[600 * width + 620] == violet[600 * width + 620]) }
+            if time == 43 { precondition(frame[600 * width + 620] == amber[600 * width + 620]) }
+        }
+        print("Minute show passed. Spill cues, dark seam and repeatable wake.")
         func trace(_ corners: [(Double, Double)], depth: Double = 50) -> RoofMask {
             var line = Roofline.companion.EMPTY.adjusted(depthMeters: depth)!
             for (x, y) in corners {

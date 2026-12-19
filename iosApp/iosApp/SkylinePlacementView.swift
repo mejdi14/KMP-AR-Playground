@@ -45,8 +45,11 @@ struct SkylinePlacementView<Camera: View>: View {
                 }
             }
         }
+        .onChange(of: reduceMotion, initial: true) { _, value in
+            placement.setSystemReducedMotion(value)
+        }
         .transaction {
-            if reduceMotion {
+            if reduceMotion || placement.settings.reducedMotion {
                 $0.animation = nil
                 $0.disablesAnimations = true
             }
@@ -201,6 +204,7 @@ struct SkylinePlacementView<Camera: View>: View {
     @ViewBuilder private var lockedActions: some View {
         heading("Placement locked", icon: "lock.fill")
         primary("Clean View", icon: "eye", id: "cleanView") { cleanView = true }
+        playback
         pairedActions {
             secondary("Unlock", id: "unlock", action: placement.beginAdjusting)
                 .accessibilityHint("Lets you edit the size, distance and elevation.")
@@ -222,6 +226,26 @@ struct SkylinePlacementView<Camera: View>: View {
             guidance("Frame distant buildings with reflections blocked. Keep the phone near the starting spot.")
             Text(placement.landmarkStatus).font(.caption.monospacedDigit())
         }
+    }
+
+    @ViewBuilder private var playback: some View {
+        Picker("Display", selection: Binding(get: { placement.style }, set: placement.setStyle)) {
+            Text("Blue Character").tag(NightSphereStyle.blueCharacter)
+            Text("Light Show · 1 min").tag(NightSphereStyle.lightShow)
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("placement.playback.style")
+        pairedActions {
+            secondary(placement.playbackPaused ? "Resume" : "Pause", id: "playback.toggle",
+                      action: placement.togglePlayback)
+        } secondary: {
+            secondary("Restart", id: "playback.restart", action: placement.restartPlayback)
+        }
+        Toggle("Reduce Motion", isOn: Binding(
+            get: { reduceMotion || placement.settings.reducedMotion }, set: placement.setReducedMotion))
+            .disabled(reduceMotion)
+            .accessibilityIdentifier("placement.playback.reduceMotion")
+        if reduceMotion { guidance("Reduce Motion is on in iPhone settings.") }
     }
 
     @ViewBuilder private var presetActions: some View {

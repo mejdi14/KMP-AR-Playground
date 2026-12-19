@@ -22,7 +22,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
     private var opticalPass: OpticalPass?
-    private let character = CharacterAnimation(seed: 14)
     private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int, alignment: Int)?
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
@@ -60,9 +59,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
         if placement.aligning {
-            let restoring = placement.restoringPreset
             if placement.realign(selection) {
-                if restoring { character.restart() }
                 invalidateDisplay()
             }
         } else if placement.roof.editing {
@@ -70,7 +67,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         } else if placement.spill.editing != nil {
             placement.markRecipient(selection)
         } else if placement.place(selection) {
-            character.restart()
             invalidateDisplay()
         }
     }
@@ -119,7 +115,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func awaitFreshFrame() {
-        character.resume()
+        placement.resumePlayback()
         invalidateDisplay()
         let now = CACurrentMediaTime()
         health = TrackingHealth(now: now)
@@ -127,7 +123,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func suspend(_ reason: TrackingHealth.Reason) {
-        character.pause()
+        placement.suspendPlayback()
         let now = CACurrentMediaTime()
         health.lose(reason, now: now)
         report(now: now)
@@ -248,7 +244,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 camera = placement.landmarks.corrected(camera)
             }
             if let sphere = placement.sphere, !placement.aligning {
-                character.update(timestampSeconds: camera.timestamp)
                 visible = sphere
             }
             if visible == nil || placement.acceptingMarks {
@@ -273,7 +268,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         do {
             try opticalPass.encode(image: frame.capturedImage, cameraPass: cameraPass, camera: camera,
                                    commands: commands, target: descriptor, sphere: visible,
-                                   display: visible == nil ? SphereDisplay() : SphereDisplay(character: character),
+                                   display: visible == nil ? SphereDisplay() : placement.display(at: camera.timestamp),
                                    visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength),
                                    spill: placement.spill, roof: placement.roof)
         } catch {

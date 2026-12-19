@@ -65,6 +65,29 @@ struct WorldLockChecks {
         let fixed = controller.sphere!
         controller.lock()
         precondition(controller.mode == .locked && !controller.place(select(.zero)!))
+        controller.setStyle(.lightShow)
+        precondition(controller.display(at: 10).emission == 0)
+        let spin = controller.display(at: 38)
+        precondition(spin.layers.y == 1 && spin.motion.x > 0)
+        controller.togglePlayback()
+        controller.suspendPlayback()
+        controller.resumePlayback()
+        precondition(controller.playbackPaused && controller.display(at: 40).motion == spin.motion)
+        controller.togglePlayback()
+        precondition(controller.display(at: 80).motion == spin.motion)
+        precondition(controller.display(at: 87).layers.z == 1)
+        controller.restartPlayback()
+        precondition(controller.display(at: 90).emission == 0)
+        controller.setSystemReducedMotion(true)
+        precondition(controller.display(at: 118).motion.x == 0 && !controller.settings.reducedMotion)
+        controller.setReducedMotion(true)
+        controller.setSystemReducedMotion(false)
+        precondition(controller.display(at: 118).motion.x == 0)
+        controller.setReducedMotion(false)
+        precondition(controller.display(at: 118).motion == spin.motion)
+        controller.setStyle(.blueCharacter)
+        precondition(controller.display(at: 119).emission == 0 && controller.display(at: 154).layers == .zero)
+        precondition(controller.sphere == fixed)
         controller.markRecipient(select(.zero)!)
         precondition(controller.spill.facade == nil)
         controller.editLighting(.facade)
@@ -242,6 +265,30 @@ struct WorldLockChecks {
         let sphere = SphereInstance(center: [c.x, c.y, c.z], radius: 80, origin: home)
         let animation = CharacterAnimation(seed: 14)
         let dark = render(pass, queue, camera, sphere, display: SphereDisplay(emission: 0))
+        let show = CharacterAnimation(seed: 14)
+        show.style = .lightShow
+        for time in [0.0, 11, 19, 28, 29.5, 35, 54] {
+            show.update(timestampSeconds: time)
+            let sample = SphereDisplay(character: show)
+            let frame = render(pass, queue, camera, sphere, display: sample)
+            for i in dark.indices {
+                precondition(frame[i] >> 24 == dark[i] >> 24, "Show moved silhouette at \(time)")
+            }
+            if time == 28 {
+                // Place atan2's ±π crossing on the center column and scan across it.
+                let reverse = SphereInstance(center: sphere.center, radius: sphere.radius,
+                                             origin: 2 * sphere.center - home)
+                let wrapped = render(pass, queue, camera, reverse, display: sample)
+                for y in 410...596 {
+                    let i = y * 1920 + 941
+                    for shift in [0, 8, 16] {
+                        let lhs = Int((wrapped[i - 1] >> shift) & 255)
+                        let rhs = Int((wrapped[i] >> shift) & 255)
+                        precondition(abs(lhs - rhs) <= 12, "Spin seam at row \(y)")
+                    }
+                }
+            }
+        }
         var opening = [UInt32]()
         for (name, time) in [("wake", 0.0), ("open", 0.7), ("blink", 1.56), ("happy", 3.35),
                              ("front", 4.1), ("squint", 5.2), ("turn", 6.7), ("loop", 36.7)] {

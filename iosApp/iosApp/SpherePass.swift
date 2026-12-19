@@ -98,6 +98,8 @@ struct SphereDisplay {
     var emission: Float = 1
     var face = matrix_identity_float3x3
     var eyes = SIMD4<Float>.zero
+    var layers = SIMD4<Float>.zero
+    var motion = SIMD4<Float>.zero
 
     init(emission: Float = 1, palette: DisplayPalette? = nil) {
         if let palette { self.palette = Self.vector(palette) }
@@ -106,11 +108,14 @@ struct SphereDisplay {
 
     init(character: CharacterAnimation) {
         emission = character.emission
+        palette = [character.red, character.green, character.blue]
+        layers = [character.visor, character.streaks, character.forms, character.monochrome]
+        motion = [character.spinRadians, character.driftSeconds, character.reducedMotion ? 1 : 0, 0]
         let yaw = simd_quatf(angle: character.yaw, axis: [0, 1, 0])
         let pitch = simd_quatf(angle: -character.pitch, axis: [1, 0, 0])
         let roll = simd_quatf(angle: character.roll, axis: [0, 0, 1])
         face = simd_float3x3(yaw * pitch * roll).transpose
-        eyes = [character.leftOpen, character.rightOpen, character.arch, 1]
+        eyes = [character.leftOpen, character.rightOpen, character.arch, character.eyeOpacity]
     }
 }
 
@@ -125,6 +130,22 @@ final class SpherePass {
     private let vertices: MTLBuffer
     private let indices: MTLBuffer
     private let indexCount: Int
+    private let seeds: MTLBuffer
+
+    /// Three evenly distributed, staggered layers. Index is also the stable shape and hue seed.
+    /// The gold angle prevents stacks of centers at the poles. Generated once, never per frame.
+    private static func formSeeds() -> [SIMD4<Float>] {
+        var result = [SIMD4<Float>]()
+        for (count, radius) in [(42, Float(0.344)), (36, 0.238), (18, 0.313)] {
+            for i in 0..<count {
+                let y = 1 - 2 * (Float(i) + 0.5) / Float(count)
+                let angle = Float(result.count) * 2.39996323
+                let r = sqrt(1 - y * y)
+                result.append([r * sin(angle), y, r * cos(angle), radius])
+            }
+        }
+        return result
+    }
     private let cut: Float
 
     enum Failure: Error { case resources }
@@ -161,13 +182,16 @@ final class SpherePass {
         surfaceDescriptor.depthCompareFunction = .equal
 
         let mesh = SphereMesh(cut: cut)
-        guard let depth = device.makeDepthStencilState(descriptor: depthDescriptor),
+        let seeds = Self.formSeeds()
+        guard let seeds = device.makeBuffer(bytes: seeds, length: seeds.count * MemoryLayout<SIMD4<Float>>.stride),
+              let depth = device.makeDepthStencilState(descriptor: depthDescriptor),
               let visibleSurface = device.makeDepthStencilState(descriptor: surfaceDescriptor),
               let vertices = device.makeBuffer(bytes: mesh.points, length: mesh.points.count * MemoryLayout<SIMD4<Float>>.stride),
               let indices = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt16>.stride)
         else { throw Failure.resources }
         self.depth = depth
         self.visibleSurface = visibleSurface
+        self.seeds = seeds
         self.vertices = vertices
         self.indices = indices
         self.cut = mesh.cut
@@ -186,8 +210,9 @@ final class SpherePass {
         // Mild atmospheric extinction for an extended luminous surface.
         var uniforms = (SIMD4(viewer.x, viewer.y, viewer.z, min(visibility, 1)),
                         SIMD4(emission * exp(-0.00012 * distance), cut, SphereMesh.baseHeight, 0),
-                        display.face, display.eyes, SIMD4(display.palette, 0))
+                        display.face, display.eyes, SIMD4(display.palette, 0), display.layers, display.motion)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
+        encoder.setFragmentBuffer(seeds, offset: 0, index: 1)
         encoder.setDepthStencilState(depth)
         encoder.setFrontFacing(.counterClockwise)
         encoder.setCullMode(.back)

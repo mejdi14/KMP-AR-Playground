@@ -182,7 +182,10 @@ final class SkylinePlacement: ObservableObject {
             aligned = experience.realign(selection: selection)
         case .preset(let preset):
             aligned = experience.restorePreset(preset: preset, selection: selection)
-            if aligned { presetMessage = "Preset restored and locked." }
+            if aligned {
+                restartPlayback()
+                presetMessage = "Preset restored and locked."
+            }
         }
         guard aligned else {
             alignmentFailed = true
@@ -271,6 +274,48 @@ final class SkylinePlacement: ObservableObject {
         guard style != value else { return }
         objectWillChange.send()
         experience.style = value
+        restartPlayback()
+    }
+
+    private let character = CharacterAnimation(seed: 14)
+    private var systemReducedMotion = false
+    @Published private(set) var playbackPaused = false
+
+    func setReducedMotion(_ enabled: Bool) {
+        guard let next = NightSphereSettings.companion.create(
+            bloomStrength: settings.bloomStrength, spillStrength: settings.spillStrength, reducedMotion: enabled
+        ) else { return }
+        objectWillChange.send()
+        experience.settings = next
+        character.reducedMotion = enabled || systemReducedMotion
+    }
+
+    func setSystemReducedMotion(_ enabled: Bool) {
+        systemReducedMotion = enabled
+        character.reducedMotion = enabled || settings.reducedMotion
+    }
+
+    func restartPlayback() {
+        if playbackPaused { playbackPaused = false }
+        character.style = style
+        character.reducedMotion = systemReducedMotion || settings.reducedMotion
+        character.restart()
+    }
+
+    func togglePlayback() {
+        playbackPaused.toggle()
+        if playbackPaused { character.pause() } else { character.resume() }
+    }
+
+    func suspendPlayback() { character.pause() }
+
+    func resumePlayback() {
+        if !playbackPaused { character.resume() }
+    }
+
+    func display(at timestamp: TimeInterval) -> SphereDisplay {
+        character.update(timestampSeconds: timestamp)
+        return SphereDisplay(character: character)
     }
 
     var mode: InteractionMode { experience.mode }
@@ -293,6 +338,7 @@ final class SkylinePlacement: ObservableObject {
     @discardableResult
     func place(_ selection: SpherePlacement) -> Bool {
         guard !aligning, experience.place(placement: selection) else { return false }
+        restartPlayback()
         refresh()
         return true
     }
