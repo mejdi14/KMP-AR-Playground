@@ -133,7 +133,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
 
     private func awaitFreshFrame() {
         pacing = FramePacing()
-        placement.resumePlayback()
         invalidateDisplay()
         let now = CACurrentMediaTime()
         health = TrackingHealth(now: now)
@@ -141,7 +140,6 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func suspend(_ reason: TrackingHealth.Reason) {
-        placement.suspendPlayback()
         let now = CACurrentMediaTime()
         health.lose(reason, now: now)
         report(now: now)
@@ -272,6 +270,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         var visible: SphereInstance?
         health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
         if health.reason == .normal && health.lastFrame == camera.timestamp {
+            // Rebase playback on this first recovered image before sampling it.
+            placement.updateTracking(.tracking)
             if placement.correctionEnabled {
                 let pose = frame.camera.transform
                 let t = pose.columns.3

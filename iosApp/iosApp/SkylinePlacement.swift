@@ -171,6 +171,7 @@ final class SkylinePlacement: ObservableObject {
         alignmentFailed = false
         alignmentGeneration &+= 1
         alignment = next
+        syncPlayback()
     }
 
     @discardableResult
@@ -304,13 +305,17 @@ final class SkylinePlacement: ObservableObject {
 
     func togglePlayback() {
         playbackPaused.toggle()
-        if playbackPaused { character.pause() } else { character.resume() }
+        syncPlayback()
     }
 
-    func suspendPlayback() { character.pause() }
-
-    func resumePlayback() {
-        if !playbackPaused { character.resume() }
+    // Hidden frames do not advance the show. Resume rebases the clock to the
+    // next camera timestamp while preserving a user's explicit pause.
+    private func syncPlayback() {
+        if playbackPaused || tracking != .tracking || aligning {
+            character.pause()
+        } else {
+            character.resume()
+        }
     }
 
     func display(at timestamp: TimeInterval) -> SphereDisplay {
@@ -326,6 +331,7 @@ final class SkylinePlacement: ObservableObject {
         guard tracking != status else { return }
         objectWillChange.send()
         experience.updateTracking(status: status)
+        syncPlayback()
         if mode != .locked {
             landmarks.suspend()
             setAligning(false)
