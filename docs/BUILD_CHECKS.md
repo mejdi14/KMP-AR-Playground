@@ -116,3 +116,23 @@ The world-lock command also exercises ARKit reason mapping, invalid camera matri
 On an iPhone, lock a landmark, then move quickly, aim at a blank dark area and return. Check that the camera continues during limited tracking, the sphere disappears and the guidance changes. Pause and resume the app at the same spot. Frame the original landmark to help ARKit relocalize. Confirm the lock returns at the same landmark. After eight seconds without reliable tracking, **Recalibrate** offers a fresh session. A session failure offers it immediately. Starting that session clears the placement and requires choosing the landmark again. The ordinary **Reset** control only removes the placement.
 
 Verify live timestamp age, recovery time, projection and landmark drift on hardware. Synthetic camera samples exercise the recovery policy independently of real-world ARKit performance.
+
+## iOS optical response
+
+The camera uses full-range BT.601 conversion and treats the resulting SDR values as display sRGB. This is a working approximation, without per-device camera color calibration. The sphere's authored extended-sRGB palette is decoded to linear sRGB in an RGBA16Float target with independent coverage. Only the building feeds the soft-threshold bloom pyramid. The final pass applies lens softness, distance-dependent airlight and a soft shoulder to the building, combines glow and recovery in linear light and encodes once for the BGRA8Unorm drawable. Camera pixels outside the effect bypass the transfer functions. No frame history or automatic exposure is applied.
+
+The default `-SkylineOptics high` uses 1/8 and 1/32 scale bloom. `-SkylineOptics balanced` uses 1/8 and 1/16 and skips lens softness. `-SkylineOptics off` draws the unfiltered building directly for comparison. Shared bloom strength zero bypasses the pyramid while retaining highlight rolloff. Tracked textures are reused on one queue and resized with the depth target. Profile the actual cost on iPhone.
+
+After the simulator build with one simulator booted, run the production Metal passes on a synthetic 1920 × 1080 camera.
+
+```sh
+xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
+  -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
+  iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,OpticalPass}.swift \
+  iosApp/Tests/OpticalChecks.swift -o build/ios-baseline/optical-checks &&
+xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
+```
+
+This checks all three tiers, the gradient, clipping, bright camera lights, blackout, half recovery, quarter-pixel pans, a large pan and an exact return. The optional final path prefixes the `.off`, `.high`, `.balanced`, `.zero`, `.dark` and `.pan` BGRA8 files. Inspect them using the FFmpeg command above. Verify the glow width, edge stability and lens match on a real night scene separately.

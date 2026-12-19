@@ -109,6 +109,7 @@ struct SphereDisplay {
 
 final class SpherePass {
     private let pipeline: MTLRenderPipelineState
+    private let linear: MTLRenderPipelineState
     private let depthOnly: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
     private let visibleSurface: MTLDepthStencilState
@@ -132,8 +133,12 @@ final class SpherePass {
         color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         descriptor.depthAttachmentPixelFormat = CameraPass.depthFormat
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        descriptor.fragmentFunction = nil
         color.isBlendingEnabled = false
+        color.pixelFormat = .rgba16Float
+        descriptor.fragmentFunction = library.makeFunction(name: "sphereLinear")
+        linear = try device.makeRenderPipelineState(descriptor: descriptor)
+        color.pixelFormat = CameraPass.colorFormat
+        descriptor.fragmentFunction = nil
         color.writeMask = []
         depthOnly = try device.makeRenderPipelineState(descriptor: descriptor)
         let depthDescriptor = MTLDepthStencilDescriptor()
@@ -157,7 +162,7 @@ final class SpherePass {
     }
 
     func encode(sphere: SphereInstance, camera: CameraSnapshot, encoder: MTLRenderCommandEncoder,
-                visibility: Float = 1, display: SphereDisplay = SphereDisplay()) {
+                visibility: Float = 1, display: SphereDisplay = SphereDisplay(), hdr: Bool = false) {
         guard visibility > 0 else { return }
         let modelView = camera.view * sphere.model
         var clip = camera.projection * modelView
@@ -179,12 +184,12 @@ final class SpherePass {
                                           indexBuffer: indices, indexBufferOffset: 0)
         }
         // During recovery, only blend the nearest surface where the lip and shell overlap.
-        if visibility < 1 {
+        if visibility < 1 && !hdr {
             encoder.setRenderPipelineState(depthOnly)
             draw()
             encoder.setDepthStencilState(visibleSurface)
         }
-        encoder.setRenderPipelineState(pipeline)
+        encoder.setRenderPipelineState(hdr ? linear : pipeline)
         draw()
     }
 }

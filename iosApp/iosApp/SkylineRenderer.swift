@@ -21,7 +21,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private var activity = CameraActivity()
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
-    private var spherePass: SpherePass?
+    private var opticalPass: OpticalPass?
     private let character = CharacterAnimation(seed: 14)
     private var displayed: (selection: DisplayedCamera, time: TimeInterval)?
     private var displayGeneration = 0
@@ -126,13 +126,13 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 guard let device = surface?.device, let queue = device.makeCommandQueue(),
                       let library = device.makeDefaultLibrary(),
                       let pass = try? CameraPass(device: device, library: library),
-                      let sphere = try? SpherePass(device: device, library: library) else {
+                      let optics = try? OpticalPass(device: device, library: library) else {
                     fail()
                     return
                 }
                 self.queue = queue
                 cameraPass = pass
-                spherePass = sphere
+                opticalPass = optics
             }
             let configuration = ARWorldTrackingConfiguration()
             configuration.worldAlignment = .gravity
@@ -207,11 +207,10 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     }
 
     private func encode(in view: MTKView, orientation: UIInterfaceOrientation) -> MTLCommandBuffer? {
-        guard let cameraPass, let spherePass, let queue,
+        guard let cameraPass, let opticalPass, let queue,
               let frame = session.currentFrame, health.accepts(frame.timestamp, now: CACurrentMediaTime()),
               let descriptor = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let commands = queue.makeCommandBuffer(),
-              let encoder = commands.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
+              let commands = queue.makeCommandBuffer() else { return nil }
 
         let viewport = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         let camera = CameraSnapshot(
@@ -222,20 +221,12 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             imageToDisplay: frame.displayTransform(for: orientation, viewportSize: viewport)
         )
 
-        do {
-            try cameraPass.encode(image: frame.capturedImage, camera: camera,
-                                  commands: commands, encoder: encoder)
-        } catch {
-            encoder.endEncoding()
-            fail()
-            return nil
-        }
+        var visible: SphereInstance?
         health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
         if health.reason == .normal && health.lastFrame == camera.timestamp {
             if let sphere = placement.sphere {
                 character.update(timestampSeconds: camera.timestamp)
-                spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, visibility: health.visibility,
-                                  display: SphereDisplay(character: character))
+                visible = sphere
             } else {
                 // The simulator SDK has neither live ARKit nor drawable presentation callbacks.
                 #if !targetEnvironment(simulator)
@@ -253,7 +244,15 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 #endif
             }
         }
-        encoder.endEncoding()
+        do {
+            try opticalPass.encode(image: frame.capturedImage, cameraPass: cameraPass, camera: camera,
+                                   commands: commands, target: descriptor, sphere: visible,
+                                   display: visible == nil ? SphereDisplay() : SphereDisplay(character: character),
+                                   visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength))
+        } catch {
+            fail()
+            return nil
+        }
         commands.present(drawable)
         return commands
     }

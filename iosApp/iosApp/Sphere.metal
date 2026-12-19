@@ -78,7 +78,7 @@ static float3 plinthColor(float3 p, float3 material) {
     return metal + bounce * material.x;
 }
 
-fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u) {
     if (in.base > 0.5) return float4(plinthColor(in.local, u.material.xyz), u.viewer.w);
 
     const float3 n = normalize(in.local);
@@ -88,6 +88,16 @@ fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUnif
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
     const float falloff = 0.78 + 0.22 * smoothstep(0.0, 0.88, incidence);
     const float3 lit = characterColor(displayColor(n, u.material.y), n, u) * falloff;
-    // The camera pass currently writes display-encoded RGB into BGRA8Unorm.
     return float4(mix(housing, lit, u.material.x), u.viewer.w);
+}
+
+fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+    return shadeBuilding(in, u);
+}
+
+fragment float4 sphereLinear(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]]) {
+    // The authored palette is extended sRGB. Preserve values above white.
+    float3 c = max(shadeBuilding(in, u).rgb, 0.0);
+    float3 linear = select(powr((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
+    return float4(linear, 1);
 }

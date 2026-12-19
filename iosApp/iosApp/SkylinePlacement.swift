@@ -69,6 +69,7 @@ extension CameraSnapshot {
 final class SkylinePlacement: ObservableObject {
     private let experience = NightSphereExperience()
     @Published private(set) var sphere: SphereInstance?
+    var settings: NightSphereSettings { experience.settings }
     var mode: InteractionMode { experience.mode }
     var tracking: TrackingStatus { experience.tracking }
     var parameters: PlacementParameters? { experience.placement?.parameters }

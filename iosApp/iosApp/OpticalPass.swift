@@ -1,0 +1,128 @@
+import CoreVideo
+import Metal
+import simd
+
+/// One tracked texture set on the renderer's serial command queue. Each frame
+/// overwrites all samples to avoid trails when panning.
+final class OpticalPass {
+    enum Quality: String {
+        case high, balanced, off
+
+        static var requested: Quality {
+            let args = ProcessInfo.processInfo.arguments
+            guard let index = args.firstIndex(of: "-SkylineOptics"), index + 1 < args.count else { return .high }
+            return Quality(rawValue: args[index + 1]) ?? .high
+        }
+    }
+
+    private let spherePass: SpherePass
+    private let composite: MTLRenderPipelineState
+    private let reduce: MTLComputePipelineState
+    private var building: MTLTexture?
+    private var levels = [MTLTexture]()
+    var quality = Quality.requested
+
+    init(device: MTLDevice, library: MTLLibrary) throws {
+        spherePass = try SpherePass(device: device, library: library)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Camera and optical response"
+        descriptor.vertexFunction = library.makeFunction(name: "cameraVertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "opticalComposite")
+        descriptor.colorAttachments[0].pixelFormat = CameraPass.colorFormat
+        descriptor.depthAttachmentPixelFormat = CameraPass.depthFormat
+        composite = try device.makeRenderPipelineState(descriptor: descriptor)
+        guard let kernel = library.makeFunction(name: "reduceGlow") else { throw SpherePass.Failure.resources }
+        reduce = try device.makeComputePipelineState(function: kernel)
+    }
+
+    private func texture(_ device: MTLDevice, _ width: Int, _ height: Int, _ usage: MTLTextureUsage) throws -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width,
+                                                         height: height, mipmapped: false)
+        d.storageMode = .private
+        d.usage = [usage, .shaderRead]
+        guard let texture = device.makeTexture(descriptor: d) else { throw SpherePass.Failure.resources }
+        return texture
+    }
+
+    private func drawBuilding(_ sphere: SphereInstance, _ display: SphereDisplay, _ camera: CameraSnapshot,
+                              _ depth: MTLTexture, _ commands: MTLCommandBuffer) throws -> MTLTexture {
+        if building?.width != depth.width || building?.height != depth.height {
+            levels.removeAll()
+            building = try texture(commands.device, depth.width, depth.height, .renderTarget)
+        }
+        guard let building else { throw SpherePass.Failure.resources }
+        let target = MTLRenderPassDescriptor()
+        target.colorAttachments[0].texture = building
+        target.colorAttachments[0].loadAction = .clear
+        target.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        target.colorAttachments[0].storeAction = .store
+        target.depthAttachment.texture = depth
+        target.depthAttachment.loadAction = .clear
+        target.depthAttachment.clearDepth = 1
+        target.depthAttachment.storeAction = .dontCare
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
+            throw SpherePass.Failure.resources
+        }
+        spherePass.encode(sphere: sphere, camera: camera, encoder: encoder, display: display, hdr: true)
+        encoder.endEncoding()
+        return building
+    }
+
+    private func bloom(_ source: MTLTexture, _ commands: MTLCommandBuffer) throws -> (MTLTexture, MTLTexture) {
+        let count = quality == .high ? 4 : 3
+        while levels.count < count {
+            let scale = 4 << levels.count
+            levels.append(try texture(commands.device, max(1, source.width / scale),
+                                      max(1, source.height / scale), .shaderWrite))
+        }
+        guard let encoder = commands.makeComputeCommandEncoder() else { throw SpherePass.Failure.resources }
+        encoder.setComputePipelineState(reduce)
+        for i in 0..<count {
+            let result = levels[i]
+            var first: UInt32 = i == 0 ? 1 : 0
+            encoder.setBytes(&first, length: 4, index: 0)
+            encoder.setTexture(i == 0 ? source : levels[i - 1], index: 0)
+            encoder.setTexture(result, index: 1)
+            encoder.dispatchThreads(MTLSize(width: result.width, height: result.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        }
+        encoder.endEncoding()
+        return (levels[1], levels[count - 1])
+    }
+
+    func encode(image: CVPixelBuffer, cameraPass: CameraPass, camera: CameraSnapshot,
+                commands: MTLCommandBuffer, target: MTLRenderPassDescriptor,
+                sphere: SphereInstance?, display: SphereDisplay, visibility: Float,
+                bloomStrength: Float) throws {
+        var pipeline: MTLRenderPipelineState?
+        var layers: (MTLTexture, MTLTexture, MTLTexture)?
+        var optics = SIMD4<Float>.zero
+        if let sphere, visibility > 0, quality != .off {
+            guard let depth = target.depthAttachment.texture else { throw SpherePass.Failure.resources }
+            let shell = try drawBuilding(sphere, display, camera, depth, commands)
+            let strength = bloomStrength.isFinite ? min(1, max(0, bloomStrength)) : 0
+            let (tight, wide) = strength > 0 ? try bloom(shell, commands) : (shell, shell)
+            layers = (shell, tight, wide)
+            let center = camera.view * SIMD4(sphere.center, 1)
+            let distance = simd_length(SIMD3(center.x, center.y, center.z))
+            optics = [strength, min(1, visibility), 1 - exp(-0.00015 * distance), quality == .high ? 1 : 0]
+            pipeline = composite
+        }
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
+            throw SpherePass.Failure.resources
+        }
+        defer { encoder.endEncoding() }
+        if let layers {
+            encoder.setFragmentBytes(&optics, length: MemoryLayout.size(ofValue: optics), index: 0)
+            encoder.setFragmentTexture(layers.0, index: 2)
+            encoder.setFragmentTexture(layers.1, index: 3)
+            encoder.setFragmentTexture(layers.2, index: 4)
+        }
+        try cameraPass.encode(image: image, camera: camera, commands: commands,
+                              encoder: encoder, composite: pipeline)
+        if let sphere, quality == .off {
+            spherePass.encode(sphere: sphere, camera: camera, encoder: encoder,
+                              visibility: visibility, display: display)
+        }
+    }
+}
