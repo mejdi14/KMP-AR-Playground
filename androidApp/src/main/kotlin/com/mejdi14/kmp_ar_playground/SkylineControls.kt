@@ -153,13 +153,7 @@ internal fun BoxScope.SkylineControls(
                         }
                         panel == Panel.SHOW -> ShowControls(scene, state) { panel = Panel.HOME }
                         scene.tracking != TrackingStatus.TRACKING -> {
-                            Notice(when (scene.tracking) {
-                                TrackingStatus.INTERRUPTED -> "Camera paused"
-                                TrackingStatus.INITIALIZING -> "Starting tracking…"
-                                TrackingStatus.RELOCALIZING -> "Return to the original view. If the lock doesn’t return, clear and restore."
-                                TrackingStatus.UNAVAILABLE -> "Waiting for a fresh camera frame…"
-                                else -> "Move slowly toward lit building edges. Avoid reflections."
-                            })
+                            Notice(requireNotNull(scene.tracking.guidance()))
                             if (scene.placement != null) Action("Clear placement") { confirm = Confirm.CLEAR }
                             else if (scene.mode == InteractionMode.RECOVERING) Action("Cancel") { state.cancelEdit() }
                         }
