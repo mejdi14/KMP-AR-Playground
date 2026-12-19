@@ -94,7 +94,8 @@ class SkylineScan {
             u[2] = if (reducedMotion) 0f else (elapsed % 120).toFloat()
             u[3] = progress.toFloat()
             u[4] = if (reducedMotion || contour.none { it > 0 }) 0f else
-                ((1 - .72 * smooth(elapsed - duration)) * (1 - smooth(age / 1.7))).toFloat()
+                ((1 - .72 * smooth(elapsed - duration)) * (1 - smooth(age / 1.7)) *
+                    (1 - smooth((elapsed - duration - 2) / 2))).toFloat()
             u[5] = selected.toFloat()
             u[6] = smooth(age / .35).toFloat()
             u[7] = ((age - 1.7) / 1.55).coerceIn(0.0, 1.0).toFloat()
@@ -155,6 +156,8 @@ class SkylineScan {
                 }
                 if (support < 5 || gradient[y * SIDE + x] < 6 || below < 135 || above > 510) continue
                 val score = run + below * .18 - above * .54
+                // Prefer the first skyline boundary over a brighter street below it.
+                if (row > 0 && y > row + 6) break
                 if (score > max(105.0, best)) {
                     row = y
                     best = score
@@ -167,11 +170,15 @@ class SkylineScan {
 
     private fun profile(edges: List<Edge>): FloatArray {
         if (edges.size < 10) return FloatArray(COLUMNS)
-        return FloatArray(COLUMNS) { i ->
+        val heights = FloatArray(COLUMNS) { i ->
             val x = i * SIDE / COLUMNS + 2
-            val local = edges.filter { abs(it.x - x) <= 5 }.map { it.y }.sorted()
-            val y = if (local.isEmpty()) edges.minBy { abs(it.x - x) }.y else local[local.size / 2]
+            val local = edges.filter { abs(it.x - x) <= 10 }.map { it.y }.sorted()
+            val y = if (local.isEmpty()) edges.minBy { abs(it.x - x) }.y else local[local.size / 3]
             (y + .5f) / SIDE
+        }
+        // Soften discontinuities in the wave without moving the actual placement rays.
+        return FloatArray(COLUMNS) { i ->
+            (heights[max(0, i - 1)] + 2 * heights[i] + heights[min(i + 1, COLUMNS - 1)]) / 4
         }
     }
 
@@ -191,7 +198,9 @@ class SkylineScan {
             val px = p.xPixels / prior.camera.width * SIDE - .5
             val py = p.yPixels / prior.camera.height * SIDE - .5
             if (prior.edges.none { abs(it.x - px) < 3 && abs(it.y - py) < 3 }) return@mapNotNull null
-            x to e
+            val ridge = contour[e.x * COLUMNS / SIDE]
+            val deviation = abs(y / h - ridge)
+            x to e.copy(score = e.score * (1 - min(.65, deviation * 3)))
         }
         // Maximize joint quality and separation. Picking the strongest first can block both neighbors.
         var best = 0.0
@@ -199,7 +208,9 @@ class SkylineScan {
         for ((x, middle) in candidates) {
             val left = candidates.filter { it.first <= x - gap }.maxByOrNull { it.second.score - 260 * it.first / w } ?: continue
             val right = candidates.filter { it.first >= x + gap }.maxByOrNull { it.second.score + 260 * it.first / w } ?: continue
-            val score = left.second.score + middle.score + right.second.score + 260 * (right.first - left.first) / w
+            val span = right.first - left.first
+            val imbalance = abs(2 * x - left.first - right.first)
+            val score = left.second.score + middle.score + right.second.score + (320 * span - 225 * imbalance) / w
             if (score > best) {
                 best = score
                 triple = listOf(left.second, middle, right.second)

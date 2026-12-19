@@ -22,7 +22,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private weak var surface: MTKView?
     private var cameraPass: CameraPass?
     private var opticalPass: OpticalPass?
-    private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int, alignment: Int)?
+    private var displayed: (selection: DisplayedCamera, time: TimeInterval, registration: Int, alignment: Int, scan: ScanFrame?)?
     private var displayGeneration = 0
     private var queue: MTLCommandQueue?
     private let frames = CameraFrameQueue()
@@ -33,6 +33,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     private let markLandmark = ProcessInfo.processInfo.arguments.contains("-SkylineLandmarkMarker")
 
     func attach(to view: MTKView) {
+        if placement.sphere == nil { placement.rescan() }
         surface = view
         view.delegate = self
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
@@ -63,7 +64,14 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 at: point, orientation: orientation, bounds: view.bounds,
                 drawableSize: view.drawableSize, latestTimestamp: frame.timestamp
               ) else { return }
-        if placement.aligning {
+        if placement.scan != nil, !placement.aligning {
+            let bounds = view.bounds
+            let pixel = CGPoint(x: (point.x - bounds.minX) * view.drawableSize.width / bounds.width,
+                                y: (point.y - bounds.minY) * view.drawableSize.height / bounds.height)
+            if let scan = displayed.scan, placement.choose(scan, pixel: pixel, seconds: frame.timestamp) {
+                invalidateDisplay()
+            }
+        } else if placement.aligning {
             if placement.realign(selection) {
                 invalidateDisplay()
             }
@@ -213,6 +221,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         invalidateDisplay()
+        if placement.scan != nil { placement.rescan() }
     }
 
     private func orientation(of view: MTKView) -> UIInterfaceOrientation? {
@@ -268,6 +277,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         )
 
         var visible: SphereInstance?
+        var scanFrame: ScanFrame?
         health.receive(.init(frame.camera.trackingState), camera: camera, now: CACurrentMediaTime())
         if health.reason == .normal && health.lastFrame == camera.timestamp {
             // Rebase playback on this first recovered image before sampling it.
@@ -280,7 +290,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 placement.landmarks.update(frame.capturedImage, pose: sensor, timestamp: camera.timestamp)
                 camera = placement.landmarks.corrected(camera)
             }
-            if let sphere = placement.sphere, !placement.aligning {
+            scanFrame = placement.scanFrame(camera, image: frame.capturedImage)
+            if let sphere = placement.sphere, !placement.aligning, scanFrame?.showBuilding != false {
                 visible = sphere
             }
             if visible == nil || placement.acceptingMarks {
@@ -290,13 +301,13 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                 // Submitted frames can be dropped, or still in flight when the user taps.
                 let registration = placement.landmarks.generation
                 let alignment = placement.alignmentGeneration
-                drawable.addPresentedHandler { [weak self, generation = displayGeneration] drawable in
+                drawable.addPresentedHandler { [weak self, generation = displayGeneration, scanFrame] drawable in
                     let time = drawable.presentedTime
                     guard time > 0 else { return }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.displayGeneration == generation,
                               time > (self.displayed?.time ?? -.infinity) else { return }
-                        self.displayed = (selection, time, registration, alignment)
+                        self.displayed = (selection, time, registration, alignment, scanFrame)
                     }
                 }
                 #endif
@@ -308,7 +319,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
                                    display: visible == nil ? SphereDisplay() : placement.display(at: camera.timestamp),
                                    visibility: health.visibility, bloomStrength: Float(placement.settings.bloomStrength),
                                    spill: placement.spill, roof: placement.roof,
-                                   markerElevation: markLandmark ? placement.parameters.map { Float($0.elevationOffsetMeters) } : nil)
+                                   markerElevation: markLandmark ? placement.parameters.map { Float($0.elevationOffsetMeters) } : nil,
+                                   scan: scanFrame?.shaderData)
         } catch {
             fail()
             return nil

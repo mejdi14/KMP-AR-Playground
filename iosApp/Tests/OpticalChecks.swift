@@ -15,7 +15,9 @@ struct OpticalChecks {
         let source = try ["Camera", "Sphere"].map {
             try String(contentsOfFile: CommandLine.arguments[1] + "/" + $0 + ".metal", encoding: .utf8)
         }.joined(separator: "\n")
-        let library = try device.makeLibrary(source: source, options: nil)
+        let shader = try String(contentsOfFile: CommandLine.arguments[1] + "/../../shaders/Scan.h", encoding: .utf8)
+        let expanded = source.replacingOccurrences(of: #"#include "../../shaders/Scan.h""#, with: shader)
+        let library = try device.makeLibrary(source: expanded, options: nil)
         let cameraPass = try CameraPass(device: device, library: library)
         let pass = try OpticalPass(device: device, library: library)
         let image = testImage()

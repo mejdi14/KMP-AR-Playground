@@ -26,7 +26,7 @@ struct SkylinePlacementView<Camera: View>: View {
         ZStack {
             camera()
                 .overlay {
-                    if controlsAvailable && placement.acceptingMarks {
+                    if controlsAvailable && placement.acceptingMarks && placement.scanPhase == nil {
                         Image(systemName: "plus.viewfinder")
                             .font(.system(size: 46, weight: .light))
                             .foregroundStyle(.white)
@@ -38,7 +38,9 @@ struct SkylinePlacementView<Camera: View>: View {
                 .accessibilityHidden(true)
 
             if controlsAvailable {
-                if cleanView && placement.mode == .locked {
+                if let phase = placement.scanPhase, placement.tracking == .tracking {
+                    scanControls(phase)
+                } else if cleanView && placement.mode == .locked {
                     showControls
                 } else {
                     controls
@@ -94,6 +96,37 @@ struct SkylinePlacementView<Camera: View>: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private func scanControls(_ phase: ScanPhase) -> some View {
+        VStack {
+            VStack(spacing: 8) {
+                if phase == .mapping {
+                    Text("Mapping skyline    \(placement.scanPercent)%").monospacedDigit()
+                    ProgressView(value: Double(placement.scanPercent), total: 100).frame(width: 185)
+                } else if phase == .weak {
+                    Text("Frame more lit roof edges and hold steady, or place manually.")
+                        .multilineTextAlignment(.center)
+                } else if phase == .revealing {
+                    Label("Position locked", systemImage: "checkmark").foregroundStyle(.mint)
+                } else {
+                    Text("Tap a location")
+                }
+            }
+            .font(.headline).tint(.white).padding(14).background(.black.opacity(0.55), in: Capsule())
+            Spacer()
+            if phase != .revealing {
+                HStack(spacing: 18) {
+                    Button("Rescan", action: placement.rescan)
+                    Button("Manual", action: placement.manual)
+                    if placement.presetStatus == .available {
+                        Button("Restore", action: placement.beginRestoringPreset)
+                    }
+                }
+                .buttonStyle(.bordered).background(.black.opacity(0.66), in: Capsule())
+            }
+        }
+        .foregroundStyle(.white).padding()
     }
 
     private var controls: some View {
@@ -157,6 +190,7 @@ struct SkylinePlacementView<Camera: View>: View {
         case .aiming:
             heading("Aim at the skyline", icon: "viewfinder")
             guidance("Tap a landmark or place at the center mark.")
+            secondary("Scan skyline", id: "scan", action: placement.rescan)
             primary("Place at Center", icon: "plus", id: "center", action: placeAtCenter)
             presetActions
         case .adjusting:

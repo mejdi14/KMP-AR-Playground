@@ -45,7 +45,7 @@ extension CameraSnapshot {
             abs(t.x) + abs(t.y) < 1e-5
     }
 
-    /// Constructed only for a selection. The GPU uses the same unmodified matrices.
+    /// Used for selection and scan reprojection. The GPU uses the same unmodified matrices.
     var placementCamera: PlacementCamera? {
         guard hasValidPose else { return nil }
         let pose = view.inverse
@@ -75,6 +75,46 @@ final class SkylinePlacement: ObservableObject {
     }
 
     private let experience = NightSphereExperience()
+    private(set) var scan: SkylineScan?
+    @Published private(set) var scanPhase: ScanPhase?
+    @Published private(set) var scanPercent: Int32 = 0
+
+    func rescan() {
+        guard sphere == nil, !aligning else { return }
+        alignmentGeneration &+= 1
+        scan = SkylineScan()
+        scanPercent = 0
+        scanPhase = .mapping
+    }
+
+    func manual() {
+        alignmentGeneration &+= 1
+        scan = nil
+        scanPhase = nil
+    }
+
+    func scanFrame(_ camera: CameraSnapshot, image: CVPixelBuffer) -> ScanFrame? {
+        guard let scan, !aligning, let calibration = camera.placementCamera else { return nil }
+        let frame = scan.advance(camera: calibration, seconds: camera.timestamp,
+                                 reducedMotion: systemReducedMotion || settings.reducedMotion,
+                                 luma: scan.needsImage(seconds: camera.timestamp) ? camera.scanLuma(image) : nil)
+        if frame.phase == .finished {
+            manual()
+            return nil
+        }
+        if scanPercent != frame.percent { scanPercent = frame.percent }
+        if scanPhase != frame.phase { scanPhase = frame.phase }
+        return frame
+    }
+
+    func choose(_ frame: ScanFrame, pixel: CGPoint, seconds: Double) -> Bool {
+        guard mode == .aiming, !aligning,
+              let choice = scan?.choose(frame: frame, x: pixel.x, y: pixel.y, seconds: seconds),
+              place(choice) else { return false }
+        lock()
+        scanPhase = .revealing
+        return true
+    }
     private let presetStore: SkylinePresetStore?
     @Published private(set) var presetStatus = PresetStatus.empty
     @Published private(set) var presetMessage: String?
@@ -138,6 +178,7 @@ final class SkylinePlacement: ObservableObject {
         }
         setCorrection(false)
         presetMessage = nil
+        if scan != nil { manual() }
         setAlignment(.preset(preset))
     }
 
@@ -331,6 +372,9 @@ final class SkylinePlacement: ObservableObject {
         guard tracking != status else { return }
         objectWillChange.send()
         experience.updateTracking(status: status)
+        if status != .tracking && scan != nil {
+            if sphere == nil { rescan() } else { manual() }
+        }
         syncPlayback()
         if mode != .locked {
             landmarks.suspend()
@@ -384,6 +428,7 @@ final class SkylinePlacement: ObservableObject {
         spill = SpillLighting(strength: Float(settings.spillStrength))
         roof = RoofMask()
         refresh()
+        rescan()
     }
 
     private func refresh() {

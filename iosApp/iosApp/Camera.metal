@@ -1,5 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
+#include "../../shaders/Scan.h"
 
 struct CameraVertex {
     float4 position [[position]];
@@ -28,8 +29,21 @@ static float3 cameraRGB(CameraVertex in, texture2d<float> luma, texture2d<float>
 
 fragment float4 cameraFragment(CameraVertex in [[stage_in]],
                                texture2d<float> luma [[texture(0)]],
-                               texture2d<float> chroma [[texture(1)]]) {
-    return float4(cameraRGB(in, luma, chroma), 1);
+                               texture2d<float> chroma [[texture(1)]],
+                               constant float4 *scan [[buffer(3)]]) {
+    float3 rgb = cameraRGB(in, luma, chroma);
+    if (scan[0].x <= 0.) return float4(rgb, 1);
+    float contrast = 0;
+    if (scan[1].x > 0) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float2 delta = 2.5 / float2(luma.get_width(), luma.get_height());
+        float y = luma.sample(s, in.uv).r;
+        for (int i = 0; i < 4; i++) {
+            float2 d = i < 2 ? float2(delta.x, 0) : float2(0, delta.y);
+            contrast = max(contrast, abs(y - luma.sample(s, in.uv + (i % 2 ? d : -d)).r));
+        }
+    }
+    return float4(scanColor(rgb, in.position.xy, contrast, scan), 1);
 }
 
 // A soft threshold rejects the unlit shell and plinth. The camera never enters
@@ -89,6 +103,7 @@ static float2 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
 fragment float4 opticalComposite(CameraVertex in [[stage_in]],
                                  texture2d<float> luma [[texture(0)]],
                                  texture2d<float> chroma [[texture(1)]],
+                                 constant float4 *scan [[buffer(3)]],
                                  texture2d<float> building [[texture(2)]],
                                  texture2d<float> tight [[texture(3)]],
                                  texture2d<float> wide [[texture(4)]],
@@ -98,6 +113,9 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
                                  constant SpillLighting &spill [[buffer(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     const float3 rgb = cameraRGB(in, luma, chroma);
+    float reveal = revealMask(in.position.xy, scan);
+    float3 wire = reveal < 1 ? scanColor(rgb, in.position.xy, 0, scan) : rgb;
+    if (reveal == 0) return float4(wire, 1);
     const float2 texel = 1.0 / float2(building.get_width(), building.get_height());
     const float2 uv = optics.w < 0 ? in.display : in.position.xy * texel;
     const float visibility = hasRoof ? roof.read(uint2(in.position.xy)).r : 1;
@@ -141,7 +159,7 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
         response = max(wallLight, ground);
         response.x *= receiver;
     }
-    if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(rgb, 1);
+    if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(mix(wire, rgb, reveal), 1);
 
     if (shell.a > 0) {
         // Recover straight radiance and separate the silhouette from fractional
@@ -183,7 +201,7 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     float grain = fract(52.982 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
     float amount = shell.a * visibility * optics.y * (1.0 / 255.0);
     float3 encoded = encodeSDR(mix(scene, result, optics.y * visibility));
-    return float4(saturate(encoded + grain * amount), 1);
+    return float4(mix(wire, saturate(encoded + grain * amount), reveal), 1);
 }
 
 // A vertical half-plane strip projects to a triangle whose third vertex is

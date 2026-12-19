@@ -119,7 +119,7 @@ final class OpticalPass {
                 commands: MTLCommandBuffer, target: MTLRenderPassDescriptor,
                 sphere: SphereInstance?, display: SphereDisplay, visibility: Float,
                 bloomStrength: Float, spill: SpillLighting = SpillLighting(),
-                roof: RoofMask = RoofMask(), markerElevation: Float? = nil) throws {
+                roof: RoofMask = RoofMask(), markerElevation: Float? = nil, scan: [Float]? = nil) throws {
         let visible = sphere != nil && visibility > 0
         let mask = visible ? try roofPass.visibility(roof, camera, commands) : nil
         var pipeline: MTLRenderPipelineState?
@@ -152,7 +152,7 @@ final class OpticalPass {
             encoder.setFragmentTexture(layers.2, index: 4)
         }
         try cameraPass.encode(image: image, camera: camera, commands: commands,
-                              encoder: encoder, composite: pipeline)
+                              encoder: encoder, composite: pipeline, scan: scan)
         if let sphere, quality == .off {
             spherePass.encode(sphere: sphere, camera: camera, encoder: encoder,
                               visibility: visibility, display: display, roof: mask)

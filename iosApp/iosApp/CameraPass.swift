@@ -43,7 +43,7 @@ final class CameraPass {
 
     func encode(image: CVPixelBuffer, camera: CameraSnapshot,
                 commands: MTLCommandBuffer, encoder: MTLRenderCommandEncoder,
-                composite: MTLRenderPipelineState? = nil) throws {
+                composite: MTLRenderPipelineState? = nil, scan: [Float]? = nil) throws {
         guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
               CVPixelBufferGetPlaneCount(image) == 2 else { throw Failure.format }
 
@@ -57,6 +57,12 @@ final class CameraPass {
         var transform = camera.displayToImage
         encoder.setRenderPipelineState(composite ?? pipeline)
         encoder.setVertexBytes(&transform, length: MemoryLayout.size(ofValue: transform), index: 0)
+        if let scan, scan.count == 60 {
+            encoder.setFragmentBytes(scan, length: scan.count * MemoryLayout<Float>.stride, index: 3)
+        } else {
+            var inactive = SIMD4<Float>.zero
+            encoder.setFragmentBytes(&inactive, length: MemoryLayout.size(ofValue: inactive), index: 3)
+        }
         encoder.setFragmentTexture(luma.texture, index: 0)
         encoder.setFragmentTexture(chroma.texture, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

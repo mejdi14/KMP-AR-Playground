@@ -10,7 +10,7 @@ compile() {
         -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
         -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
         -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-        iosApp/iosApp/{CameraSnapshot,CameraPass,SpherePass,SpillLighting,RoofMask}.swift "$@"
+        iosApp/iosApp/{CameraSnapshot,ScanCamera,CameraPass,SpherePass,SpillLighting,RoofMask}.swift "$@"
 }
 compile -O iosApp/iosApp/{SkylinePlacement,SkylinePlacementView,SkylinePresetStore,TrackingHealth,LandmarkRegistration}.swift \
     iosApp/Tests/WorldLockChecks.swift -o "$out/world-lock"

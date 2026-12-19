@@ -10,7 +10,9 @@ struct CameraPipelineChecks {
         let queue = device.makeCommandQueue()!
         checkFrameLimit(queue)
         let shader = try String(contentsOfFile: "iosApp/iosApp/Camera.metal", encoding: .utf8)
-        let pass = try CameraPass(device: device, library: device.makeLibrary(source: shader, options: nil))
+        let scan = try String(contentsOfFile: "shaders/Scan.h", encoding: .utf8)
+        let expanded = shader.replacingOccurrences(of: #"#include "../../shaders/Scan.h""#, with: scan)
+        let pass = try CameraPass(device: device, library: device.makeLibrary(source: expanded, options: nil))
         let image = testImage()
 
         // Center-crop a 1920 × 1440 sensor to 1920 × 1080, then rotate.
