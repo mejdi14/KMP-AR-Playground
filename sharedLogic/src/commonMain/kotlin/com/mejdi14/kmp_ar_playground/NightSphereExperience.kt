@@ -125,6 +125,22 @@ class NightSphereExperience {
         return true
     }
 
+    fun calibration(): SkylineCalibration? = placement?.let {
+        SkylineCalibration(it, roofline, recipient(SpillSurface.FACADE), recipient(SpillSurface.PAVEMENT))
+    }
+
+    /** Publish only after every point is valid in the destination world. Discard old-world undo data. */
+    fun realign(selection: SpherePlacement): Boolean {
+        if (mode != InteractionMode.LOCKED) return false
+        val scene = calibration()?.realigned(selection) ?: return false
+        placement = scene.placement
+        roofline = scene.roofline
+        roofHistory.clear()
+        setRecipient(SpillSurface.FACADE, scene.facade)
+        setRecipient(SpillSurface.PAVEMENT, scene.pavement)
+        return true
+    }
+
     fun beginAdjusting(): Boolean {
         if (mode != InteractionMode.LOCKED) return false
         placementBeforeAdjustment = placement
