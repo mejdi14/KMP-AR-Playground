@@ -1,5 +1,8 @@
 package com.mejdi14.kmp_ar_playground
 
+import kotlin.math.abs
+import kotlin.math.sqrt
+
 /** A position in the current tracking session's local world, in meters. */
 @ConsistentCopyVisibility
 data class WorldPoint private constructor(
@@ -54,4 +57,32 @@ data class SpherePlacement(
     val origin: WorldPoint,
     val center: WorldPoint,
     val parameters: PlacementParameters,
-)
+) {
+    /** Rescale the original tap ray before adding the new world-up offset. */
+    fun adjusted(parameters: PlacementParameters): SpherePlacement? {
+        val dx = center.xMeters - origin.xMeters
+        val dy = center.yMeters - origin.yMeters - this.parameters.elevationOffsetMeters
+        val dz = center.zMeters - origin.zMeters
+        val distance = this.parameters.distanceMeters
+        if (abs(sqrt(dx * dx + dy * dy + dz * dz) - distance) > 0.001) return null
+        val scale = parameters.distanceMeters / distance
+        val revised = when {
+            scale == 1.0 && parameters.elevationOffsetMeters == this.parameters.elevationOffsetMeters -> center
+            else -> WorldPoint.create(
+                origin.xMeters + dx * scale,
+                origin.yMeters + dy * scale + parameters.elevationOffsetMeters,
+                origin.zMeters + dz * scale,
+            ) ?: return null
+        }
+        return SpherePlacement(origin, revised, parameters).takeIf { it.isOutsideShell() }
+    }
+
+    internal fun isOutsideShell(): Boolean {
+        val x = center.xMeters - origin.xMeters
+        val y = center.yMeters - origin.yMeters
+        val z = center.zMeters - origin.zMeters
+        // Allow for rounding when the ray starts exactly on the surface.
+        val radius = parameters.diameterMeters * 0.5
+        return sqrt(x * x + y * y + z * z) > radius + 1e-8
+    }
+}
