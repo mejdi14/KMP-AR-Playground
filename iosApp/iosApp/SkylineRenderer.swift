@@ -15,6 +15,8 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
     )
     @Published private(set) var diagnostics: String?
     private let showDiagnostics = ProcessInfo.processInfo.arguments.contains("-SkylineTrackingDiagnostics")
+    private let request4K = ProcessInfo.processInfo.arguments.contains("-Skyline4K")
+    private var captureFormat = ""
     private var nextDiagnostic: TimeInterval = 0
     private var health = TrackingHealth(now: CACurrentMediaTime())
     private var session = ARSession()
@@ -111,6 +113,21 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
         setActive(true)
     }
 
+    private func configureCapture(_ config: ARWorldTrackingConfiguration) {
+        var mode = "Default"
+        if request4K {
+            if let format = ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution {
+                config.videoFormat = format
+                mode = "4K"
+            } else {
+                mode = "4K unsupported · default"
+            }
+        }
+        if showDiagnostics {
+            captureFormat = "\n\(mode) · \(config.videoFormat.framesPerSecond) fps nominal"
+        }
+    }
+
     private func report(now: TimeInterval) {
         let current = health.poll(now: now)
         if current != notice {
@@ -133,9 +150,15 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             case .critical: "critical"
             @unknown default: "unknown"
             }
+            var capture = captureFormat
+            if health.lastFrame != nil, let frame = session.currentFrame {
+                let image = frame.capturedImage
+                let exposure = String(format: "%.2f ms", frame.camera.exposureDuration * 1000)
+                capture += "\n\(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image)) · exposure \(exposure)"
+            }
             diagnostics = current.reason.rawValue + " · " + (sample ?? "no frame") +
                 "\n\(Int(pacing.rate.rounded()))/\(pacing.fps) sent/s · \(pacing.skips) busy · \(quality)" +
-                "\nGPU \(gpu) · Metal \(memory) MiB · \(heat)"
+                "\nGPU \(gpu) · Metal \(memory) MiB · \(heat)" + capture
         }
     }
 
@@ -171,6 +194,7 @@ final class SkylineRenderer: NSObject, ObservableObject, @preconcurrency ARSessi
             }
             let configuration = ARWorldTrackingConfiguration()
             configuration.worldAlignment = .gravity
+            configureCapture(configuration)
             cameraFPS = configuration.videoFormat.framesPerSecond
             session.run(configuration)
         case .pause:
