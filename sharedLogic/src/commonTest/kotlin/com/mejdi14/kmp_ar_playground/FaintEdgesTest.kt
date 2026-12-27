@@ -36,6 +36,59 @@ class FaintEdgesTest {
     }
 
     @Test
+    fun dimWallsAndRooflinesStillNeedContrastAboveNoise() {
+        val wall = patch { x, _ -> if (x < 0) 18 else 21 }
+        assertEquals(.5f, vote(wall, quiet = 2, dark = true))
+        assertEquals(.5f, vote(wall))
+        assertEquals(0f, vote(wall, quiet = 3, dark = true))
+        assertEquals(.5f, vote(patch { _, y -> if (y < 0) 24 else 20 }, quiet = 3, dark = true))
+        assertEquals(.5f, vote(patch { x, y -> if (x - y < 0) 21 else 18 }, dark = true))
+        assertEquals(.5f, vote(patch { x, _ -> if (x < 0) 21 else 24 }, dark = true))
+        assertEquals(0f, vote(patch { x, _ -> if (x < 0) 16 else 20 }, dark = true))
+        assertEquals(0f, vote(patch { x, _ -> if (x < 0) 19 else 21 }, dark = true))
+    }
+
+    @Test
+    fun widerSupportCanCarryOneGrainyProfileButNeverAReversal() {
+        val wall = patch { x, _ -> if (x < 0) 18 else 21 }
+        wall[center + 2 * columns + 1] = (20 * 16).toShort()
+        assertEquals(.5f, vote(wall, dark = true))
+        wall[center - 3 * columns + 1] = (20 * 16).toShort()
+        assertEquals(0f, vote(wall, dark = true))
+        assertEquals(0f, vote(patch { x, y -> if ((x < 0) == (y == 4)) 21 else 18 }, dark = true))
+    }
+
+    @Test
+    fun dimTextureShadingAndIsolatedLightsDoNotCount() {
+        assertEquals(0f, vote(patch { _, _ -> 20 }, dark = true))
+        assertEquals(0f, vote(patch { x, y -> if ((x + y) % 2 == 0) 18 else 22 }, dark = true))
+        assertEquals(0f, vote(patch { x, _ -> 21 + x }, dark = true))
+        assertEquals(0f, vote(patch { x, _ -> if (x == 1) 25 else 18 }, dark = true))
+        assertEquals(0f, vote(patch { x, y -> if (x in 0..2 && y in -2..2) 22 else 18 }, dark = true))
+        // A bright point on an otherwise convincing boundary must not supply support.
+        val wall = patch { x, _ -> if (x < 0) 18 else 21 }
+        wall[center + 3 * columns] = (90 * 16).toShort()
+        assertEquals(0f, vote(wall, dark = true))
+    }
+
+    @Test
+    fun dimSupportCannotSkipMissingTapsOrWrapAtTheBorder() {
+        for (offset in listOf(0, -columns, 4 * columns + 2, -3 * columns - 1)) {
+            val wall = patch { x, _ -> if (x < 0) 18 else 21 }
+            wall[center + offset] = -1
+            assertEquals(0f, vote(wall, dark = true))
+        }
+        val wall = patch { x, _ -> if (x < 0) 18 else 21 }
+        val faint = FaintEdges(wall, columns, rows, quiet = 0, dark = true)
+        assertEquals(0f, faint.weight(center - columns, 96, 0))
+        assertEquals(0f, faint.weight(center + columns, 96, 0))
+        val roof = patch { _, y -> if (y < 0) 18 else 21 }
+        val horizontal = FaintEdges(roof, columns, rows, quiet = 0, dark = true)
+        assertEquals(0f, horizontal.weight(center - 3, 0, 96))
+        assertEquals(.5f, horizontal.weight(center - 2, 0, 96))
+    }
+
+    @Test
     fun noiseShadingAndReversedSupportDoNotCount() {
         assertEquals(0f, vote(patch { x, y -> if (x == 1 && y == 0) 107 else 100 }))
         assertEquals(0f, vote(patch { x, y -> if (x > 0 && y == 0) 103 else 100 }))
