@@ -297,8 +297,13 @@ ST3 streetShow(ST3 rgb, ST3 scene, ST3 foot, ST4 eye, STREET_DATA,
     ST3 light = ST3(0.0);
     if (s.diffuse > 0.0 && value > 6.0/255.0 && value < .77 && !streetBlocked(ST3(0.0), s.point, s.face, street)) {
         ST3 color = streetIrradiance(showMap, s.point, showInfo.yz, ground);
-        float lift = .009 * (1.0 - smoothstep(22.0/255.0, .25, value));
-        light = color * streetMaterial(scene, value, lift) * (8.0 * s.diffuse);
+        // Existing street lighting can make a surface look too reflective.
+        // Keep the shadow gate and lift through neutral code 24 (~.0181).
+        // Above it, one RGB gain preserves hue as luminance rises toward .05.
+        ST3 material = streetMaterial(scene, value, .009);
+        float luminance = dot(material, ST3(.2126, .7152, .0722));
+        float gain = 1.0 / (1.0 + 20.0 * max(0.0, luminance - .0181));
+        light = color * material * (gain * 8.0 * s.diffuse);
     }
     if (wet > 0.0 || glass) {
         ST4 spec = ST4(0.0);
