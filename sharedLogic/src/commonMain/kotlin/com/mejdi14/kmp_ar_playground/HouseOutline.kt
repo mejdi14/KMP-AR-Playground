@@ -112,17 +112,24 @@ internal class HouseOutline(
             if (edge(x, -6) != 0) near++
             if (edge(x, 6) != 0) near++
         }
-        val sign = if (light > shade) 1 else -1
-        if ((if (sign > 0) lightEnds else shadeEnds) != 3) return null
+        val ends = if (light > shade) lightEnds else shadeEnds
+        if (ends != 3) return null
         val fraction = max(light, shade).toDouble() / n
         val margin = fraction - .5 * near / n
         if (fraction < .7 || margin < .35) return null
         if (ground) {
-            // A foreground roof or rail crossing BOTH corners is poor evidence of a foot.
+            // A foreground roof may be darker than the wall but lighter than the trees beside it.
+            // Look for either consistent polarity along each extension of the supposed foot.
             fun continues(side: Int): Boolean {
-                var hits = 0
-                for (d in 3 until OUTSIDE) if (edge(if (side < 0) -d else width + d) == sign) hits++
-                return hits >= 7
+                var positive = 0
+                var negative = 0
+                for (d in 3 until OUTSIDE) {
+                    when (edge(if (side < 0) -d else width + d)) {
+                        1 -> positive++
+                        -1 -> negative++
+                    }
+                }
+                return max(positive, negative) >= 7
             }
             if (continues(-1) && continues(1)) return null
         }

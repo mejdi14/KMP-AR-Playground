@@ -56,6 +56,9 @@ class HouseOutlineTest {
         for (x in 21..67) down[56 * width + x] = 80
         for (x in 0 until width) down[80 * width + x] = -80
         assertNull(find())
+        // The same foreground roof crosses dark trees on either side of the bright facade.
+        for (x in 0 until width) if (x !in 20..68) down[80 * width + x] = 80
+        assertNull(find())
         for (x in 0 until width) down[80 * width + x] = 0
         assertNull(find())
     }
