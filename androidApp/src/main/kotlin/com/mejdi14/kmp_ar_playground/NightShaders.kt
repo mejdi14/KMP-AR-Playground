@@ -340,17 +340,17 @@ uniform vec4 optics, tint;
 uniform mat3 wall, road, footprint;
 uniform vec4 wallResponse, roadResponse;
 
-vec2 response(vec3 ndc, mat3 projection, vec4 gain) {
-    if (gain.z == 0.) return vec2(0.);
+vec3 response(vec3 ndc, mat3 projection, vec4 gain) {
+    if (gain.z == 0.) return vec3(0.);
     vec3 local = projection * ndc;
-    if (local.z <= 0.) return vec2(0.);
+    if (local.z <= 0.) return vec3(0.);
     vec2 p = local.xy / local.z;
     vec2 q = p * p;
     float radius4 = dot(q, q);
     float weight = 1. - smoothstep(0.015, 1., radius4);
     float facing = clamp(0.76 + 0.32 * dot(p, gain.xy), 0.35, 1.);
     float guide = gain.w * (1. - smoothstep(0.02, 0.12, abs(radius4 - 1.)));
-    return vec2(weight * facing * gain.z, guide);
+    return vec3(weight * facing * gain.z, guide, weight);
 }
 
 vec3 composite(vec3 rgb) {
@@ -372,10 +372,13 @@ vec3 composite(vec3 rgb) {
     }
     float contact = 0.0;
     vec2 spill = vec2(0.0);
+    vec4 marked = vec4(0.0);
     if (tint.w > 0.0 && shell.a == 0.0) {
         vec3 ndc = vec3(uv * 2.0 - 1.0, 1.0);
-        vec2 wallLight = response(ndc, wall, wallResponse);
-        vec2 ground = response(ndc, road, roadResponse);
+        vec3 wallLight = response(ndc, wall, wallResponse);
+        vec3 ground = response(ndc, road, roadResponse);
+        // Weighted diffuse responses in xy, raw mirror feathers in zw.
+        marked = vec4(wallLight.x, ground.x, wallLight.z, ground.z);
         // Keep deep gaps and luminous windows intact. Only the user's
         // pavement region can receive a contact shadow or grazing reflection.
         float value = max(max(rgb.r, rgb.g), rgb.b);
@@ -391,9 +394,8 @@ vec3 composite(vec3 rgb) {
                 ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
             }
         }
-        wallLight.x *= 1.18;
-        spill = max(wallLight, ground);
-        spill.x *= receiver;
+        spill.y = max(wallLight.y, ground.y);
+        spill.x = max(1.18 * marked.x, ground.x) * receiver;
     }
     if (shell.a == 0. && !any(greaterThan(glow, vec3(0.))) && spill == vec2(0.)) return rgb;
 

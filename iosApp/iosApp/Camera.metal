@@ -85,7 +85,7 @@ struct SpillLighting {
     float3x3 footprint;
 };
 
-static float2 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
+static float3 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
     if (patch.response.z == 0) return 0;
     float3 local = patch.inverse * ndc;
     if (local.z <= 0) return 0;
@@ -97,7 +97,7 @@ static float2 patchResponse(float3 ndc, constant ProjectedPatch &patch) {
     float weight = 1 - smoothstep(0.015, 1.0, radius4);
     float facing = clamp(0.76 + 0.32 * dot(p, patch.response.xy), 0.35, 1.0);
     float guide = patch.response.w * (1 - smoothstep(0.02, 0.12, abs(radius4 - 1)));
-    return float2(weight * facing * patch.response.z, guide);
+    return float3(weight * facing * patch.response.z, guide, weight);
 }
 
 fragment float4 opticalComposite(CameraVertex in [[stage_in]],
@@ -136,10 +136,13 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
     }
     float contact = 0.0;
     float2 response = float2(0.0);
+    float4 marked = float4(0.0);
     if (spill.tint.w > 0.0 && shell.a == 0.0) {
         float3 ndc = float3(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 1.0);
-        float2 wallLight = patchResponse(ndc, spill.facade);
-        float2 ground = patchResponse(ndc, spill.pavement);
+        float3 wallLight = patchResponse(ndc, spill.facade);
+        float3 ground = patchResponse(ndc, spill.pavement);
+        // Weighted diffuse responses in xy, raw mirror feathers in zw.
+        marked = float4(wallLight.x, ground.x, wallLight.z, ground.z);
         // Keep deep gaps and luminous windows intact. Only the user's
         // pavement region can receive a contact shadow or grazing reflection.
         float value = max(max(rgb.r, rgb.g), rgb.b);
@@ -155,9 +158,8 @@ fragment float4 opticalComposite(CameraVertex in [[stage_in]],
                 ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
             }
         }
-        wallLight.x *= 1.18;
-        response = max(wallLight, ground);
-        response.x *= receiver;
+        response.y = max(wallLight.y, ground.y);
+        response.x = max(1.18 * marked.x, ground.x) * receiver;
     }
     if (shell.a == 0 && !any(glow > 0) && !any(response > 0)) return float4(mix(wire, rgb, reveal), 1);
 
