@@ -178,8 +178,9 @@ class NightSphereExperience {
         return SkylinePreset(scene, style, settings)
     }
 
-    /** A preset stores geometry, not model identity. Replace the scene at the selected slot. */
+    /** A preset restores one pose for the selected model. Preserve any other locks. */
     fun restorePreset(preset: SkylinePreset, selection: SpherePlacement): Boolean {
+        if (addingModel || placements.size > 1) return false
         if (mode != InteractionMode.AIMING && mode != InteractionMode.LOCKED) return false
         val scene = preset.calibration.realigned(selection) ?: return false
         activeMode = InteractionMode.LOCKED
