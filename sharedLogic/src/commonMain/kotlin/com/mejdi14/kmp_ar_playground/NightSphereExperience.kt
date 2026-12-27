@@ -40,13 +40,21 @@ enum class InteractionMode {
     RESETTING,
 }
 
+enum class SceneModel { SPHERE, UNIT01, SHINJI }
+
 /**
  * Owns one experience in one local tracking world. The native host serializes access and reports
  * TRACKING only when that world's pose is usable. If the origin changes, reset this experience.
  */
 class NightSphereExperience {
     private var activeMode = InteractionMode.SCANNING
+    private val placements = linkedMapOf<SceneModel, SpherePlacement>()
     private var placementBeforeAdjustment: SpherePlacement? = null
+    private var modelBeforeAddition: SceneModel? = null
+
+    var selectedModel = SceneModel.SPHERE
+        private set
+    val addingModel: Boolean get() = modelBeforeAddition != null
 
     val mode: InteractionMode
         get() = when (activeMode) {
@@ -58,8 +66,41 @@ class NightSphereExperience {
     var tracking = TrackingStatus.INITIALIZING
         private set
 
-    var placement: SpherePlacement? = null
-        private set
+    /** Includes the live adjustment preview. Other models retain their locked poses. */
+    fun placementFor(model: SceneModel): SpherePlacement? = placements[model]
+
+    var placement: SpherePlacement?
+        get() = placementFor(selectedModel)
+        private set(value) {
+            if (value == null) placements.remove(selectedModel) else placements[selectedModel] = value
+        }
+
+    /** Choose before tapping, focus a lock, or start a reversible addition to this world. */
+    fun selectModel(model: SceneModel): Boolean {
+        when (mode) {
+            InteractionMode.SCANNING -> Unit
+            InteractionMode.AIMING, InteractionMode.LOCKED -> {
+                if (model in placements) {
+                    modelBeforeAddition = null
+                    activeMode = InteractionMode.LOCKED
+                } else if (activeMode == InteractionMode.LOCKED) {
+                    modelBeforeAddition = selectedModel
+                    activeMode = InteractionMode.AIMING
+                }
+            }
+            else -> return false
+        }
+        selectedModel = model
+        return true
+    }
+
+    /** Keep at least one lock in this world. Use reset to start a new world. */
+    fun removeSelectedModel(): Boolean {
+        if (mode != InteractionMode.LOCKED || placements.size < 2) return false
+        placement = null
+        selectedModel = placements.keys.last()
+        return true
+    }
 
     var style = NightSphereStyle.BLUE_CHARACTER
     var settings = NightSphereSettings.DEFAULT
@@ -90,6 +131,7 @@ class NightSphereExperience {
     /** Use a fresh displayed-camera tap, independent of the locked building's center. */
     fun markRecipient(surface: SpillSurface, selection: SpherePlacement): Boolean {
         if (mode != InteractionMode.LOCKED) return false
+        val sphere = placementFor(SceneModel.SPHERE) ?: return false
         val previous = recipient(surface)
         val facade = surface == SpillSurface.FACADE
         val region = SpillRegion.create(
@@ -97,7 +139,7 @@ class NightSphereExperience {
             previous?.widthDegrees ?: if (facade) 13.0 else 21.0,
             previous?.heightDegrees ?: if (facade) 6.0 else 5.0,
         ) ?: return false
-        val depth = previous?.distanceMeters ?: placement!!.parameters.distanceMeters
+        val depth = previous?.distanceMeters ?: sphere.parameters.distanceMeters
         val adjusted = region.adjusted(depth, region.widthDegrees, region.heightDegrees) ?: return false
         return setRecipient(surface, adjusted)
     }
@@ -125,7 +167,8 @@ class NightSphereExperience {
         return true
     }
 
-    fun calibration(): SkylineCalibration? = placement?.let {
+    /** Both the preset format and landmark realignment describe exactly one pose. */
+    fun calibration(): SkylineCalibration? = placement?.takeIf { placements.size == 1 }?.let {
         SkylineCalibration(it, roofline, recipient(SpillSurface.FACADE), recipient(SpillSurface.PAVEMENT))
     }
 
@@ -135,7 +178,7 @@ class NightSphereExperience {
         return SkylinePreset(scene, style, settings)
     }
 
-    /** Use a fresh, reliably tracked tap at the original landmark before publishing any saved geometry. */
+    /** A preset stores geometry, not model identity. Replace the scene at the selected slot. */
     fun restorePreset(preset: SkylinePreset, selection: SpherePlacement): Boolean {
         if (mode != InteractionMode.AIMING && mode != InteractionMode.LOCKED) return false
         val scene = preset.calibration.realigned(selection) ?: return false
@@ -155,6 +198,7 @@ class NightSphereExperience {
     }
 
     private fun applyCalibration(scene: SkylineCalibration) {
+        clearPlacements()
         placement = scene.placement
         roofline = scene.roofline
         roofHistory.clear()
@@ -178,12 +222,20 @@ class NightSphereExperience {
     fun lock(): Boolean {
         if (mode != InteractionMode.ADJUSTING) return false
         placementBeforeAdjustment = null
+        modelBeforeAddition = null
         activeMode = InteractionMode.LOCKED
         return true
     }
 
     /** Cancels aiming or restores the previous lock if the user was adjusting it. */
     fun cancel(): Boolean {
+        modelBeforeAddition?.let { previous ->
+            placement = null
+            selectedModel = previous
+            modelBeforeAddition = null
+            activeMode = InteractionMode.LOCKED
+            return true
+        }
         when (activeMode) {
             InteractionMode.AIMING -> activeMode = InteractionMode.SCANNING
             InteractionMode.ADJUSTING -> {
@@ -196,15 +248,20 @@ class NightSphereExperience {
         return true
     }
 
-    /** Discards the placement before the native host resets tracking. */
+    private fun clearPlacements() {
+        placements.clear()
+        placementBeforeAdjustment = null
+        modelBeforeAddition = null
+    }
+
+    /** Discards all poses before the native host resets tracking. */
     fun beginReset(): Boolean {
         if (activeMode == InteractionMode.RESETTING) return false
         recipients.clear()
         roofline = Roofline.EMPTY
         roofHistory.clear()
         activeMode = InteractionMode.RESETTING
-        placement = null
-        placementBeforeAdjustment = null
+        clearPlacements()
         tracking = TrackingStatus.INITIALIZING
         return true
     }
