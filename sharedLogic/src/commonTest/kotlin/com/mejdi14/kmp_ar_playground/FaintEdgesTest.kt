@@ -49,6 +49,64 @@ class FaintEdgesTest {
     }
 
     @Test
+    fun deepShadowsNeedEvidenceOfUsableLumaBelowVideoBlack() {
+        assertEquals(.5f, vote(patch { x, _ -> if (x < 0) 8 else 11 }, dark = true))
+        assertEquals(.5f, vote(patch { x, y -> if (x - y < 0) 13 else 9 }, dark = true))
+        val ambiguous = patch { x, _ -> if (x < 0) 12 else 15 }
+        ambiguous[0] = (6 * 16).toShort()
+        assertEquals(0f, vote(ambiguous, dark = true))
+        // The same edge in a view with many unclipped shadow samples.
+        for (i in ambiguous.indices) if (i % columns < 3) ambiguous[i] = (6 * 16).toShort()
+        assertEquals(.5f, vote(ambiguous, dark = true))
+        val clipped = patch { x, _ -> if (x < -3) 8 else if (x < 0) 16 else 20 }
+        assertEquals(0f, vote(clipped, dark = true))
+    }
+
+    @Test
+    fun neighboringProfilesCanResolveMildGrainAndBlur() {
+        val grain = patch { x, y ->
+            when {
+                x < 0 -> 8
+                x == 1 && y % 2 == 0 -> if (y % 4 == 0) 10 else 12
+                else -> 11
+            }
+        }
+        assertEquals(.5f, vote(grain, dark = true))
+        assertEquals(0f, vote(grain, quiet = 3, dark = true))
+
+        // The projected inner taps are 18.5 and 20.5, half a level inward on each side.
+        val soft = patch { x, _ -> if (x < 0) 18 else 21 }
+        for (row in 0 until rows) {
+            val i = row * columns + columns / 2
+            soft[i - 1] = (18 * 16 + 8).toShort()
+            soft[i] = (19 * 16 + 8).toShort()
+            soft[i + 1] = (20 * 16 + 8).toShort()
+        }
+        assertEquals(.5f, vote(soft, dark = true))
+        assertEquals(0f, vote(soft, quiet = 3, dark = true))
+    }
+
+    @Test
+    fun poolingCannotHideClippingGapsTextureOrReversals() {
+        val wall = patch { x, _ -> if (x < 0) 8 else 12 }
+        for (bad in listOf(-1, 0, 16, 90 * 16)) {
+            wall[center + 3 * columns - 2] = bad.toShort()
+            assertEquals(0f, vote(wall, dark = true))
+        }
+        val ramp = patch { x, _ -> 8 + x }
+        assertEquals(0f, vote(ramp, dark = true))
+        ramp[center + 3 * columns + 1] = (10 * 16).toShort()
+        assertEquals(0f, vote(ramp, dark = true))
+        assertEquals(0f, vote(patch { x, _ -> if (x <= 0) 22 else 26 }, dark = true))
+        assertEquals(0f, vote(patch { x, y -> if ((x < 0) == (y == -4)) 12 else 8 }, dark = true))
+        val rough = patch { x, y ->
+            val grain = if ((x + y) % 2 == 0) 1 else -1
+            if (x == 0) 10 else if (x < 0) 8 + grain else 12 + grain
+        }
+        assertEquals(0f, vote(rough, dark = true))
+    }
+
+    @Test
     fun widerSupportCanCarryOneGrainyProfileButNeverAReversal() {
         val wall = patch { x, _ -> if (x < 0) 18 else 21 }
         wall[center + 2 * columns + 1] = (20 * 16).toShort()

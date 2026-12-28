@@ -22,6 +22,25 @@ internal class FaintEdges(
         require(columns > 0 && rows > 0 && columns.toLong() * rows == luma.size.toLong())
     }
 
+    private val black = blackFloor()
+
+    // SurveyMap has no camera range metadata. Sample once per projection and keep
+    // video black unless a substantial part of the view is well below it. A pileup
+    // at 16, a few undershoots or a black border should not unlock those shadows.
+    private fun blackFloor(): Int {
+        var seen = 0
+        var deep = 0
+        var atBlack = 0
+        for (i in luma.indices step maxOf(1, luma.size / 8192)) {
+            val v = luma[i].toInt()
+            if (v < 0) continue
+            seen++
+            if (v > FULL_BLACK && v < 12 * 16) deep++
+            if (v == VIDEO_BLACK) atBlack++
+        }
+        return if (deep >= 16 && deep * 32 >= seen && deep > atBlack) FULL_BLACK else VIDEO_BLACK
+    }
+
     /**
      * Call only below the strong cutoff. Apply the weight to the vote after checking
      * direction. Each distinct view then contributes at most half a unit.
@@ -29,9 +48,9 @@ internal class FaintEdges(
     fun weight(i: Int, x: Int, y: Int): Float {
         val strength = maxOf(abs(x), abs(y))
         if (strength < minimum || i !in luma.indices) return 0f
-        val dim = luma[i] <= 24 * 16
+        val dim = luma[i] <= DIM_LIMIT
         if (dim) {
-            if (strength < dimMinimum || luma[i] <= BLACK) return 0f
+            if (luma[i] <= black) return 0f
         } else if (dark) return 0f // Bright islands in an otherwise dark view.
 
         // Bound the furthest rounded tangent offset plus two taps along the normal.
@@ -55,7 +74,7 @@ internal class FaintEdges(
         // compute the original gradient, including the inner taps at the viewport edge.
         val normal = (if (across) 1 else columns) * (if (major > 0) 1 else -1)
         val other = if (across) columns else 1
-        val floor = if (dim) BLACK else -1
+        val floor = if (dim) black else -1
         if (luma[i - other] <= floor || luma[i + other] <= floor ||
             luma[i - 2 * other] <= floor || luma[i + 2 * other] <= floor
         ) return 0f
@@ -72,7 +91,12 @@ internal class FaintEdges(
     private fun dimWeight(i: Int, normal: Int, other: Int, minor: Int, strength: Int): Float {
         val low = luma[i - normal] + luma[i - 2 * normal]
         val high = luma[i + normal] + luma[i + 2 * normal]
-        var noisy = false
+        var totalStep = 0
+        var roughness = 0
+        var lowSlope = 0
+        var highSlope = 0
+        var contrast = 0
+        var weakest = Int.MAX_VALUE
         for (offset in -DIM_RADIUS..DIM_RADIUS) {
             // Round each offset independently so a shallow slope doesn't drift off the edge.
             val shift = offset * minor
@@ -83,7 +107,8 @@ internal class FaintEdges(
             val mid = luma[j].toInt()
             val c = luma[j + normal].toInt()
             val d = luma[j + 2 * normal].toInt()
-            if (a <= BLACK || b <= BLACK || mid <= BLACK || c <= BLACK || d <= BLACK) return 0f
+            if (a <= black || b <= black || mid <= black || c <= black || d <= black) return 0f
+            if (dark && (a > DIM_LIMIT || b > DIM_LIMIT || mid > DIM_LIMIT || c > DIM_LIMIT || d > DIM_LIMIT)) return 0f
 
             // Both sides must track the same surfaces to within half the central
             // contrast. The transition cell may be interpolated, but not a spike.
@@ -93,12 +118,23 @@ internal class FaintEdges(
             val step = c + d - a - b
             val variation = abs(b - a) + abs(d - c)
             if (2 * step < strength || step <= variation) return 0f
-            // Allow one grainy neighbor, never a reversal, gap or noisy center.
-            if (step < dimMinimum || step <= 3 * variation) {
-                if (offset == 0 || noisy) return 0f
-                noisy = true
-            }
+            totalStep += step
+            roughness += variation
+            lowSlope += b - a
+            highSlope += d - c
+
+            // Blur pulls both inner taps toward the middle. Credit only their
+            // shared inward change, and cap what any one profile can contribute.
+            val blur = minOf(b - a, d - c).coerceIn(0, 8)
+            val evidence = minOf(step + 2 * blur, dimMinimum + 16)
+            contrast += evidence
+            weakest = minOf(weakest, evidence)
         }
+        // A ramp gives three times the signed side variation. Require 3.5
+        // to leave room for rounding. Also bound grain even if its signs cancel.
+        if (2 * totalStep <= 7 * (abs(lowSlope) + abs(highSlope)) || totalStep <= 2 * roughness) return 0f
+        // Discount one weak profile only after checking every tap and polarity.
+        if (contrast - weakest < 2 * DIM_RADIUS * dimMinimum) return 0f
         return .5f
     }
 
@@ -116,8 +152,9 @@ internal class FaintEdges(
     }
 
     private companion object {
-        // Treat video-range black as clipped even when the camera range is unknown.
-        const val BLACK = 16 * 16
+        const val VIDEO_BLACK = 16 * 16
+        const val FULL_BLACK = 1 * 16
+        const val DIM_LIMIT = 24 * 16
         const val DIM_RADIUS = 4
     }
 }
