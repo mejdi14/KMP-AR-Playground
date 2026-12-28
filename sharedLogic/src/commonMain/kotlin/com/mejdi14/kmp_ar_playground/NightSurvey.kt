@@ -23,3 +23,48 @@ internal class SurveyProgress {
             elapsed - lastView < RECENT_SECONDS && elapsed < LIMIT_SECONDS
     }
 }
+
+/** One observation per fully projected block and distinct, color-bearing camera view. */
+internal class LawnEvidence(blocks: Int, private val side: Int) {
+    private val usable = ByteArray(blocks)
+    private val grass = ByteArray(blocks)
+    private val brightGrass = ByteArray(blocks)
+
+    /**
+     * Mean and variance use eight-bit luma. Without range metadata, leave four levels
+     * above video black for color, even when edges can still be recovered below it.
+     * Properly exposed rough or neutral ground counts against grass.
+     */
+    inline fun observe(block: Int, mean: Double, variance: Double, green: (Int, Int) -> Double) {
+        if (mean !in 20.0..234.0) return
+        usable[block]++
+        val rough = .12 * mean
+        if (variance > rough * rough) return
+
+        // A two-code Cb/Cr bias on gray contributes five, enough to pass a ratio alone.
+        val threshold = maxOf(6.0, .17 * mean)
+        var sum = 0.0
+        var supporting = 0
+        for (r in 1 until side step 2) for (c in 1 until side step 2) {
+            val value = green(r, c)
+            sum += value
+            if (value > threshold) supporting++
+        }
+        val taps = (side / 2) * (side / 2)
+        if (sum <= taps * threshold) return
+        if (mean < 25) {
+            // A few saturated pixels cannot establish the color of a dim block.
+            if (supporting < .7 * taps) return
+        } else {
+            brightGrass[block]++
+        }
+        grass[block]++
+    }
+
+    fun lawn(block: Int): Boolean {
+        val votes = grass[block].toInt()
+        val views = usable[block].toInt()
+        // Allow a curtain to wash out some bright views. Require more agreement in shadow.
+        return if (brightGrass[block] >= 3) votes >= .3 * views else votes >= 5 && 2 * votes >= views
+    }
+}
