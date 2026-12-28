@@ -124,20 +124,24 @@ StreetSurface streetSurface(ST3 foot, ST3 eye, STREET_DATA, ST4 marked) {
             float border = min(endGap, gap / height);
             s.coverage = smoothstep(0.0, .055, border);
 
-            // Ease only the diffuse distance above the crown. The slope starts
-            // at one and tends to .35, so even a very tall wall fades out.
-            float y = s.point.y;
-            float mask = s.coverage;
-            if (automatic) {
-                float above = max(0.0, y - 1.0);
-                y -= .65 * above * (above / (1.0 + above));
-                // Limit the vertical feather to .22 radii on tall faces.
-                mask = smoothstep(0.0, .055, min(endGap, gap / min(height, 4.0)));
-            } else {
+            // Cap the vertical diffuse feather at .22 radii. Reflections
+            // keep the full face-relative feather and the raw mark boundary.
+            float mask = smoothstep(0.0, .055, min(endGap, gap / min(height, 4.0)));
+            if (!automatic) {
                 s.coverage *= marked.z;
                 mask *= min(1.0, 1.5 * marked.x);
             }
-            float distance2 = dot(s.point.xz, s.point.xz) + y*y;
+
+            // Ease diffuse distance above the crown more on nearby walls.
+            // The height slope starts at one and stays positive even up close.
+            float horizontal2 = dot(s.point.xz, s.point.xz);
+            float y = s.point.y;
+            if (y > 1.0) {
+                float above = y - 1.0;
+                float easing = mix(.83, .65, smoothstep(2.0, 4.0, sqrt(horizontal2)));
+                y -= easing * above * (above / (1.0 + above));
+            }
+            float distance2 = horizontal2 + y*y;
             float facing = max(0.0, dot(-s.point.xz, normal) / sqrt(max(.00001, distance2)));
             s.diffuse = mask * facing * (2.6 / max(1.0, distance2)) *
                 (1.0 - smoothstep(36.0, 81.0, distance2));
