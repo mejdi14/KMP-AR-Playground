@@ -8,13 +8,13 @@ import kotlin.math.roundToInt
 
 internal class FormaPoint(val x: Double, val y: Double)
 
-private const val MAX_EDGE = 840
+internal const val FORMA_SAMPLE_EDGE = 840
 private const val MIN_EDGE = 18
 private const val MAX_CANDIDATES = 96
 
 /**
  * One detector per serial camera worker. Reuse the image, summed-area table,
- * mask and flood queue. All processing after sampling is bounded by MAX_EDGE²
+ * mask and flood queue. All processing after sampling is bounded by FORMA_SAMPLE_EDGE²
  * pixels and MAX_CANDIDATES quadrilaterals, regardless of sensor resolution.
  */
 internal class FormaDetector {
@@ -24,7 +24,7 @@ internal class FormaDetector {
     private var mask = ByteArray(0)
     private var integral = IntArray(0)
     private var queue = IntArray(0)
-    private val sourceColumns = IntArray(MAX_EDGE)
+    private val sourceColumns = IntArray(FORMA_SAMPLE_EDGE)
     private val cells = IntArray(81)
 
     // Inline both ByteArray and native pointer access. No per-pixel Swift calls.
@@ -44,7 +44,7 @@ internal class FormaDetector {
         val required = offset + (sourceHeight - 1L) * rowStride + rowBytes
         if (rowStride < rowBytes || required > min(byteCount, Int.MAX_VALUE.toLong())) return emptyMap()
 
-        val factor = min(1.0, MAX_EDGE.toDouble() / max(sourceWidth, sourceHeight))
+        val factor = min(1.0, FORMA_SAMPLE_EDGE.toDouble() / max(sourceWidth, sourceHeight))
         val w = (sourceWidth * factor).roundToInt()
         val h = (sourceHeight * factor).roundToInt()
         if (min(w, h) < 32) return emptyMap()
