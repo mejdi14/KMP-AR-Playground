@@ -103,9 +103,9 @@ private class Equations(private val n: Int) {
     }
 }
 
-private class Corner(val x: Double, val z: Double, val u: Double, val v: Double)
+private class FormaPoseCorner(val x: Double, val z: Double, val u: Double, val v: Double)
 
-private fun initialPose(points: List<Corner>): FormaTransform? {
+private fun initialPose(points: List<FormaPoseCorner>): FormaTransform? {
     val fit = Equations(8)
     for (p in points) {
         fit.add(p.x, p.z, 1.0, 0.0, 0.0, 0.0, -p.u * p.x, -p.u * p.z, p.u)
@@ -123,7 +123,7 @@ private fun initialPose(points: List<Corner>): FormaTransform? {
 
 // With one marker the tilt estimate would be unstable. Keep the last paired
 // orientation and solve (tx + u*tz, ty + v*tz) directly for translation.
-private fun translationOnly(points: List<Corner>, basis: FormaBasis): FormaTransform? {
+private fun translationOnly(points: List<FormaPoseCorner>, basis: FormaBasis): FormaTransform? {
     val fit = Equations(3)
     for (p in points) {
         val offset = basis.right * p.x + basis.front * p.z
@@ -141,7 +141,7 @@ internal fun estimateFormaTransform(
     detections: Map<FormaMarker, Array<FormaPoint>>,
     fixedBasis: FormaBasis?,
 ): FormaTransform? {
-    val points = ArrayList<Corner>(8)
+    val points = ArrayList<FormaPoseCorner>(8)
     var perimeter = 0.0
     for (marker in listOf(product.topLeft, product.bottomRight)) {
         val quad = detections[marker] ?: continue
@@ -151,7 +151,7 @@ internal fun estimateFormaTransform(
             perimeter += hypot(b.x - a.x, b.y - a.y)
             val ray = camera.ray(a)
             points.add(
-                Corner(
+                FormaPoseCorner(
                     if (i == 1 || i == 2) marker.end else marker.start,
                     if (i >= 2) marker.end else marker.start,
                     ray.x, ray.y,
