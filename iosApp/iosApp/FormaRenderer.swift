@@ -1,0 +1,214 @@
+import CoreVideo
+import MetalKit
+import SharedLogic
+
+/// One retained sample. The camera and the model always describe the same exposure.
+struct FormaFrame {
+    let image: CVPixelBuffer
+    let timestamp: Int64
+    let rotation: Int32
+    let pose: FormaPose?
+}
+
+private struct FormaMesh {
+    let vertices: MTLBuffer
+    let indices: MTLBuffer
+    let count: Int
+
+    static var layout: MTLVertexDescriptor {
+        let layout = MTLVertexDescriptor()
+        for (i, format) in [MTLVertexFormat.float3, .float3, .uchar4Normalized, .uchar4Normalized].enumerated() {
+            layout.attributes[i].format = format
+            layout.attributes[i].offset = [0, 12, 24, 28][i]
+            layout.attributes[i].bufferIndex = 0
+        }
+        layout.layouts[0].stride = 32
+        return layout
+    }
+
+    static func load(_ id: String, on device: MTLDevice) throws -> FormaMesh {
+        guard let url = FormaAssets.url(id, extension: "mesh"),
+              let file = try? Data(contentsOf: url, options: .mappedIfSafe),
+              file.count >= 16, file.starts(with: "FRM1".utf8) else { throw FormaRenderer.Failure.mesh }
+        return try file.withUnsafeBytes { bytes in
+            func field(_ offset: Int) -> Int {
+                Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            }
+            let vertices = field(4), indices = field(8)
+            let start = 16 + vertices * 32
+            guard field(12) == 32, (1...65536).contains(vertices),
+                  indices > 0, indices.isMultiple(of: 3), file.count == start + indices * 2,
+                  let base = bytes.baseAddress else { throw FormaRenderer.Failure.mesh }
+            for offset in stride(from: start, to: file.count, by: 2) {
+                guard bytes.loadUnaligned(fromByteOffset: offset, as: UInt16.self) < vertices else {
+                    throw FormaRenderer.Failure.mesh
+                }
+            }
+            guard let v = device.makeBuffer(bytes: base + 16, length: vertices * 32),
+                  let i = device.makeBuffer(bytes: base + start, length: indices * 2) else {
+                throw FormaRenderer.Failure.graphics
+            }
+            return FormaMesh(vertices: v, indices: i, count: indices)
+        }
+    }
+}
+
+private extension simd_float4x4 {
+    init(_ array: KotlinFloatArray) {
+        func column(_ start: Int32) -> SIMD4<Float> {
+            SIMD4(array.get(index: start), array.get(index: start + 1),
+                  array.get(index: start + 2), array.get(index: start + 3))
+        }
+        self.init(column(0), column(4), column(8), column(12))
+    }
+}
+
+/// Construct off the main thread once per session. Only the display delegate encodes frames.
+final class FormaRenderer {
+    enum Failure: Error { case graphics, mesh }
+
+    private struct Transforms {
+        let projection: simd_float4x4
+        let board: simd_float4x4
+        let model: simd_float4x4
+    }
+
+    private let queue: MTLCommandQueue
+    private let cache: CVMetalTextureCache
+    private let preview: MTLRenderPipelineState
+    private let shadow: MTLRenderPipelineState
+    private let finish: MTLRenderPipelineState
+    private let depth: MTLDepthStencilState
+    private let meshes: [String: FormaMesh]
+    private static let colorFormat = MTLPixelFormat.bgra8Unorm_srgb
+
+    @MainActor static func configure(_ view: MTKView) {
+        view.colorPixelFormat = colorFormat
+        view.depthStencilPixelFormat = .depth32Float
+        view.sampleCount = view.device?.supportsTextureSampleCount(4) == true ? 4 : 1
+        view.preferredFramesPerSecond = 30
+        (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+    }
+
+    init(device: MTLDevice) throws {
+        var cache: CVMetalTextureCache?
+        let descriptor = MTLDepthStencilDescriptor()
+        descriptor.depthCompareFunction = .less
+        descriptor.isDepthWriteEnabled = true
+        guard let queue = device.makeCommandQueue(), let library = device.makeDefaultLibrary(),
+              let depth = device.makeDepthStencilState(descriptor: descriptor),
+              CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == kCVReturnSuccess,
+              let cache else { throw Failure.graphics }
+        self.cache = cache
+        self.queue = queue
+        self.depth = depth
+        func pipeline(_ vertex: String, _ fragment: String, layout: MTLVertexDescriptor? = nil,
+                      blend: Bool = false) throws -> MTLRenderPipelineState {
+            let pipeline = MTLRenderPipelineDescriptor()
+            pipeline.label = fragment
+            pipeline.vertexFunction = library.makeFunction(name: vertex)
+            pipeline.fragmentFunction = library.makeFunction(name: fragment)
+            pipeline.vertexDescriptor = layout
+            pipeline.depthAttachmentPixelFormat = .depth32Float
+            pipeline.rasterSampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+            let color = pipeline.colorAttachments[0]!
+            color.pixelFormat = Self.colorFormat
+            if blend {
+                color.isBlendingEnabled = true
+                color.sourceRGBBlendFactor = .sourceAlpha
+                color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try device.makeRenderPipelineState(descriptor: pipeline)
+        }
+        preview = try pipeline("formaPreview", "formaCamera")
+        shadow = try pipeline("formaShadow", "formaContact", blend: true)
+        finish = try pipeline("formaModel", "formaFinish", layout: FormaMesh.layout)
+        meshes = try Dictionary(uniqueKeysWithValues: FormaCatalog.shared.products.map {
+            ($0.id, try FormaMesh.load($0.id, on: device))
+        })
+    }
+
+    @MainActor
+    func encode(_ frame: FormaFrame, rotation: Int32, pose: FormaPose?, in view: MTKView) throws -> MTLCommandBuffer? {
+        guard view.drawableSize.width > 0, view.drawableSize.height > 0,
+              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return nil }
+        guard let commands = queue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.graphics }
+        let width = drawable.texture.width, height = drawable.texture.height
+        do {
+            try camera(frame.image, rotation: rotation, width: width, height: height,
+                       commands: commands, encoder: encoder)
+            if let pose, pose.camera.rotationDegrees == rotation,
+               let projection = pose.camera.projection(viewWidth: Int32(width), viewHeight: Int32(height),
+                                                       zeroToOneDepth: true) {
+                try product(pose, projection: projection, encoder: encoder)
+            }
+        } catch {
+            encoder.endEncoding()
+            throw error
+        }
+        encoder.endEncoding()
+        commands.present(drawable)
+        return commands
+    }
+
+    private func camera(_ image: CVPixelBuffer, rotation: Int32, width: Int, height: Int,
+                        commands: MTLCommandBuffer, encoder: MTLRenderCommandEncoder) throws {
+        func plane(_ index: Int, format: MTLPixelFormat) throws -> (CVMetalTexture, MTLTexture) {
+            var wrapper: CVMetalTexture?
+            let status = CVMetalTextureCacheCreateTextureFromImage(
+                nil, cache, image, nil, format,
+                CVPixelBufferGetWidthOfPlane(image, index), CVPixelBufferGetHeightOfPlane(image, index),
+                index, &wrapper
+            )
+            guard status == kCVReturnSuccess, let wrapper,
+                  let texture = CVMetalTextureGetTexture(wrapper) else { throw Failure.graphics }
+            return (wrapper, texture)
+        }
+        let luma = try plane(0, format: .r8Unorm)
+        let chroma = try plane(1, format: .rg8Unorm)
+        commands.addCompletedHandler { _ in
+            withExtendedLifetime((image, luma, chroma)) {}
+        }
+
+        // Match FormaCamera.projection's centered aspect fill in drawable pixels.
+        let w = Float(luma.1.width), h = Float(luma.1.height)
+        let oriented = rotation % 180 == 0 ? SIMD2(w, h) : SIMD2(h, w)
+        let screen = SIMD2(Float(width), Float(height))
+        let scale = max(screen.x / oriented.x, screen.y / oriented.y)
+        var crop = screen / (oriented * scale)
+        var degrees = rotation
+        let matrix = CVBufferCopyAttachment(image, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        var coefficients: SIMD4<Float> = matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
+            ? SIMD4(1.5748, -0.187324, -0.468124, 1.8556)
+            : SIMD4(1.402, -0.344136, -0.714136, 1.772)
+        encoder.setRenderPipelineState(preview)
+        encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
+        encoder.setVertexBytes(&degrees, length: MemoryLayout.size(ofValue: degrees), index: 1)
+        encoder.setFragmentBytes(&coefficients, length: MemoryLayout.size(ofValue: coefficients), index: 0)
+        encoder.setFragmentTexture(luma.1, index: 0)
+        encoder.setFragmentTexture(chroma.1, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+
+    private func product(_ pose: FormaPose, projection: KotlinFloatArray,
+                         encoder: MTLRenderCommandEncoder) throws {
+        guard let mesh = meshes[pose.product.id] else { throw Failure.mesh }
+        // Only the shadow uses the rigid board. F1 already lifts and scales the model.
+        var transforms = Transforms(projection: simd_float4x4(projection),
+                                    board: simd_float4x4(pose.boardToCamera),
+                                    model: simd_float4x4(pose.modelToCamera))
+        var side: Float = pose.product.id == "cove" ? 0.88 : 0.60
+        encoder.setRenderPipelineState(shadow)
+        encoder.setVertexBytes(&transforms, length: MemoryLayout<Transforms>.stride, index: 1)
+        encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 2)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+        encoder.setRenderPipelineState(finish)
+        encoder.setDepthStencilState(depth)
+        encoder.setVertexBuffer(mesh.vertices, offset: 0, index: 0)
+        encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.count, indexType: .uint16,
+                                      indexBuffer: mesh.indices, indexBufferOffset: 0)
+    }
+}
