@@ -123,7 +123,8 @@ function cove(group, color) {
     const tip = path.getPoint(side === 1 ? 1 : 0);
     for (let i = 1; i < 12; i++) {
       const angle = Math.PI * i / 12;
-      const offset = new THREE.Vector3(side * 0.091 * Math.cos(angle), 0, 0.091 * Math.sin(angle));
+      // Both tips traverse from +X to -X as the return path runs backwards.
+      const offset = new THREE.Vector3(0.091 * Math.cos(angle), 0, 0.091 * Math.sin(angle));
       rim.push({ center: tip, offset });
     }
   }
