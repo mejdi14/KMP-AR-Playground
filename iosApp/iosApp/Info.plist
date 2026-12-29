@@ -7,6 +7,6 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Night Sphere uses the rear camera to show your skyline and keep the virtual sphere aligned as you move.</string>
+	<string>Forma uses the rear camera to show 3D products above a photo on another phone. Night Sphere uses it to align a virtual sphere with your skyline.</string>
 </dict>
 </plist>
