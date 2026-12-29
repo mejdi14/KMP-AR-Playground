@@ -1,5 +1,6 @@
 package com.mejdi14.kmp_ar_playground
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.opengl.GLES30.*
@@ -16,6 +17,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /** Camera access requires both a resumed viewer and a live surface. Callbacks belong to one capture. */
+@SuppressLint("ViewConstructor") // Created exclusively by Compose AndroidView with the viewer's lifecycle.
 internal class FormaCameraView(
     context: Context,
     private val lifecycle: Lifecycle,
