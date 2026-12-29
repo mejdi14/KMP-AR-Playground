@@ -41,3 +41,24 @@ Android uses `assets.open("forma/forma_$id.mesh")`. On iOS the synchronized
 `iosApp/iosApp/FormaAssets` files can be looked up with
 `Bundle.main.url(forResource: "forma_\(id)", withExtension: "mesh")`.
 If the folder is copied intact, also try `subdirectory: "FormaAssets"`.
+
+## Catalog photographs
+
+After exporting the meshes, run the renderer from the repository root in an
+isolated Python 3.13 environment with Blender's Python module.
+
+```sh
+python3.13 -m venv /tmp/forma-renderer
+/tmp/forma-renderer/bin/python -m pip install bpy==5.2.6 numpy==2.5.5
+/tmp/forma-renderer/bin/python tools/forma/render.py
+```
+
+Append a single ID such as `cove` to the last command to render just one photo.
+The script uses a new empty scene per product. It reads the Android mesh,
+rotates the geometry and normals into Blender's Z-up coordinates, and maps
+the packed finish values to Principled materials. The orthographic views
+follow `demos/product-ar/catalog.js` at `cd48797`. A curved sand-colored sweep,
+three area lights and Cycles provide the shadows and reflections. Each
+1024 × 1024 JPEG is rendered once and copied to the other platform. Use
+the same lookup as the meshes with extension `jpg`. Draw the two markers
+separately over the upper left and lower right corners.
