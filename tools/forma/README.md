@@ -1,6 +1,6 @@
 # Forma native assets
 
-Run from the repository root with Node.js 20+ to regenerate the three meshes.
+Run from the repository root with Node.js 20+ to regenerate the three studio meshes.
 The original profiles, colors and transforms come from
 `demos/product-ar/products.js` at `cd48797`. The conversion welds seams before
 smoothing the fluted vase and cushions, preserves hard edges, discards
@@ -11,10 +11,52 @@ npm install --prefix tools/forma --no-save --ignore-scripts three@0.180.0
 node tools/forma/export.mjs
 ```
 
-Only the offline conversion uses Three.js. The apps ship the resulting files
-for IDs `halo`, `cove` and `reed`. Each product has one opaque, indexed mesh.
+Only the offline conversion uses Three.js. The studio IDs are `halo`, `cove`
+and `reed`. The island uses the separate conversion below.
+Each product has one opaque, indexed mesh.
 It is right-handed, Y up, front toward +Z, centered on X and Z, with minimum
 Y zero and longest bounding-box side one. Apply a uniform scale for placement.
+
+## Island diorama
+
+Use the exported data from [Mejdi's islandDiorama](https://github.com/mejdi14/KMP-threeJS-Playground/tree/47134655b56e3b093bd312bd2ba3638651ff34c4/islandDiorama).
+Prepare a local copy and a Python 3.13 environment once. From the Forma repo root,
+with a fresh temporary directory, run
+
+```sh
+work=$(mktemp -d)
+git init -q "$work/source"
+git -C "$work/source" remote add origin https://github.com/mejdi14/KMP-threeJS-Playground.git
+git -C "$work/source" fetch --depth 1 --filter=blob:none origin 47134655b56e3b093bd312bd2ba3638651ff34c4
+git -C "$work/source" restore --source=FETCH_HEAD --worktree islandDiorama/src/jsMain/resources/data
+python3.13 -m venv "$work/env"
+"$work/env/bin/python" -m pip install bpy==5.2.6 numpy==2.5.5 scipy==1.18.1 scikit-image==0.26.0 fast-simplification==0.2.0
+```
+
+Both conversion steps run offline. The exporter checks the three input hashes,
+then writes the same `forma_island.mesh` to both platforms. Render the matching
+`forma_island.jpg` from that mesh with the viewer's isometric direction and
+the catalog's studio lighting.
+
+```sh
+"$work/env/bin/python" tools/forma/island.py "$work/source/islandDiorama/src/jsMain/resources/data"
+"$work/env/bin/python" tools/forma/render.py island
+```
+
+The export uses `IslandData.kt`'s Y-up buffers and `IslandScene.kt`'s boat
+pose, plant transforms and palettes. It retains the jetty, rope, driftwood,
+hull, seats and oars. The visible limestone is reduced to fit UInt16 indices
+and samples the source normals and baked sRGB albedo with ambient occlusion.
+The tree keeps its trunk and main branches. A density surface from all
+127,148 leaf positions fills the crown, with individual leaves around the
+edges. Seeded plant sampling and simpler blades, fronds and shrubs bound the
+vertex count. Thin foliage uses reversed index copies for native culling.
+
+FRM1 is opaque and static. The water mesh samples the ripple formula in
+`Shaders.kt` at time zero. Fixed rays into the original terrain bake depth,
+absorption and scatter into the surface and four walls. The rim and a small
+emission term keep the tank readable. There is no view-dependent transmission,
+separate underwater stones, wildlife, wind or boat motion.
 
 ## FRM1 mesh layout
 

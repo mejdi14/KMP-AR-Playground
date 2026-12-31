@@ -18,6 +18,7 @@ VIEWS = {
     "halo": (1.56, (1.1, 0.55, 4), 0.0),
     "cove": (1.92, (2.4, 1.6, 4), 0.04),
     "reed": (1.46, (0.7, 0.85, 4), 0.0),
+    "island": (1.58, (3.06, 2.5, 3.06), 0.0),
 }
 
 
@@ -52,6 +53,26 @@ def finish(name, values):
     return material
 
 
+def island_material(mesh, packed):
+    # Interpolate the terrain bake and the water gradient across triangles.
+    # Each attribute's alpha stores the corresponding finish parameter.
+    material = finish("island", np.zeros(8))
+    tree = material.node_tree
+    shader = next(node for node in tree.nodes if node.type == "BSDF_PRINCIPLED")
+    for offset, color, scalar in ((0, "Base Color", "Roughness"), (4, "Emission Color", "Metallic")):
+        values = packed[:, offset:offset + 4] / 255.0
+        if offset == 0:
+            rgb = values[:, :3]
+            values[:, :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        attr = mesh.color_attributes.new(name=color, type="FLOAT_COLOR", domain="POINT")
+        attr.data.foreach_set("color", values.astype(np.float32).ravel())
+        node = tree.nodes.new("ShaderNodeVertexColor")
+        node.layer_name = attr.name
+        tree.links.new(node.outputs["Color"], shader.inputs[color])
+        tree.links.new(node.outputs["Alpha"], shader.inputs[scalar])
+    mesh.materials.append(material)
+
+
 def product(name):
     data = (ANDROID / f"forma_{name}.mesh").read_bytes()
     magic, count, elements, stride = struct.unpack_from("<4sIII", data)
@@ -59,12 +80,20 @@ def product(name):
         raise ValueError("Expected FRM1 mesh")
     vertices = np.frombuffer(data, dtype="<3f4,3f4,8u1", count=count, offset=16)
     faces = np.frombuffer(data, "<u2", elements, 16 + stride * count).reshape(-1, 3)
+    if name == "island":
+        # Cycles already shades both sides of each leaf. Drop reversed copies
+        # used for native back-face culling to avoid coincident shadow casters.
+        _, first = np.unique(np.sort(faces, axis=1), axis=0, return_index=True)
+        faces = faces[np.sort(first)]
     # Rotate +90 degrees around X to change Y-up to Z-up.
     rotation = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=np.float32)
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata((vertices["f0"] @ rotation).tolist(), [], faces.tolist())
     mesh.shade_smooth()
     mesh.normals_split_custom_set_from_vertices((vertices["f1"] @ rotation).tolist())
+    if name == "island":
+        island_material(mesh, vertices["f2"])
+        return put(name, mesh)
     finishes, slots = np.unique(vertices["f2"][faces[:, 0]], axis=0, return_inverse=True)
     for values in finishes:
         mesh.materials.append(finish(name, values / 255.0))
@@ -126,7 +155,8 @@ def photograph(name, width, offset, shift):
     camera.type = "ORTHO"
     camera.ortho_scale = width
     camera.shift_x = shift
-    scene.camera = put("Catalog", camera, eye + Vector((0, 0, 0.5)))
+    target_height = 0.425 if name == "island" else 0.5
+    scene.camera = put("Catalog", camera, eye + Vector((0, 0, target_height)))
     scene.camera.rotation_euler = (-eye).to_track_quat("-Z", "Y").to_euler()
     product(name)
     studio(eye)
