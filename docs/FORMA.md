@@ -11,14 +11,39 @@ connection or pairing.
    whole square photo, including the black squares at top left and bottom
    right. Move closer if the squares are small. Tilt the camera slightly
    to see the gap between the model and its shadow.
-3. Tap another product name on Phone 1 to switch models. **Collection**
-   returns to the list. **Close** exits the viewer.
+3. While tracking the photo, tap another product name on Phone 1 to
+   switch models. **Collection** returns to the list. **Close** exits
+   the viewer.
 
 The chooser and catalog never request camera access. The Forma viewer processes
 frames on the camera phone without saving or transmitting them. Closing it or
 putting the app in the background stops capture. **Night Sphere** opens the
 [skyline demo](../README.md) separately. Android diagnostics can still target
 `com.mejdi14.kmp_ar_playground.MainActivity` directly.
+
+## Resize and try elsewhere on iPhone
+
+When the product name appears, pinch on the camera view or tap **−** and
+**+** to resize the model. The buttons change the multiplier by 0.25×.
+The range is 0.25× to 4×. Tap the circular arrow to reset to 1×. The
+multiplier stays selected through tracking loss and mode changes until
+you close the viewer.
+
+1. With the desired product visible, tap **Try elsewhere** on the iPhone.
+   The viewer keeps that product. You can move Phone 1 out of the way.
+2. Move the iPhone slowly over a well-lit table. When prompted, tap near
+   the center of the tabletop to place the model. At 1×, its longest
+   dimension is **15 cm**. All three products use this preview size
+   regardless of their actual dimensions.
+3. Drag with one finger to slide the model along the table. Tap again
+   to place it at another spot facing you. Pinch or use the same size
+   controls to adjust it in place.
+4. Tap **Back to catalog** and frame both squares to scan the current
+   product on Phone 1 again.
+
+Table placement requires ARKit world tracking. An unsupported iPhone
+can still resize the photo preview. The Android viewer tracks the photo
+at its default size. Either platform can display the catalog.
 
 ## Tracking limits
 
@@ -36,9 +61,16 @@ interrupt tracking. Reframe both markers to recover.
   450 ms after the last pair. The model disappears without a fade once the
   last valid measurement is more than 240 ms old.
 
-Scale follows the displayed photo width. The model spans 64% of that width
+In photo mode at 1×, the model spans 64% of the displayed photo width
 along its longest dimension, with its base lifted 8.5% above the screen.
-This gives a relative preview without measuring the actual furniture or room.
+
+In table mode, ARKit needs a detected horizontal surface within 3 m.
+Glare, dim light and plain or transparent surfaces can make detection
+unreliable. ARKit may also detect other horizontal surfaces. Dragging
+stops at the detected boundary. Scan more of the table or tap again if
+needed. After backgrounding or restarting an interrupted session, scan
+and tap again to establish a fresh placement.
+
 The apps use native camera and graphics APIs with a shared Kotlin tracker.
 See the [asset guide](../tools/forma/README.md) for the offline export tools,
 catalog photos and FRM1 mesh layout.
@@ -69,3 +101,22 @@ swap roles.
 - Background and resume the viewer. It should release the camera and acquire
   the target again on return. Close it and open **Night Sphere** to check
   that the camera is available to the skyline demo.
+
+### iPhone viewer checks
+
+- Resize with both buttons and a pinch. Check both limits, reset to 1×,
+  then choose 1.5×. Cover and reframe the markers. Expect 1.5× and the
+  same fade and recovery as before.
+- Choose **Try elsewhere**. Switch products on Phone 1 and move it out
+  of view. Expect a live camera with guidance, then the original product
+  at 1.5× (about 22.5 cm) after tapping the table. Walk around it and
+  check that its base stays in place. Drag to an edge, tap a new spot
+  and resize. The shadow should stay under the base.
+- Rotate in both modes and increase the system text size. Check that the
+  controls remain reachable, the camera stays upright and gestures work
+  in the open camera area. With VoiceOver, check the size and button labels.
+- Background and resume in table mode. Expect the same product and size
+  with a fresh scan. After a camera error, **Try again** should restart
+  tracking. Repeat **Back to catalog** and **Try elsewhere** with different
+  products. Expect each scan to pick up the current photo. Close during a
+  switch and check that another camera session can start.
