@@ -106,7 +106,7 @@ internal typealias StudioPhotos = Map<String, ImageBitmap?>
 @Composable
 private fun rememberStudioPhotos(): StudioPhotos {
     val assets = LocalContext.current.assets
-    // Keep the three square stills in memory across product changes. A photo and its markers
+    // Keep the square stills in memory across product changes. A photo and its markers
     // switch in the same composition, even if the user taps through the choices quickly.
     val photos by produceState<StudioPhotos>(emptyMap(), assets) {
         value = withContext(Dispatchers.IO) {

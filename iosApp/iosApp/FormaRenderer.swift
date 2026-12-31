@@ -15,6 +15,7 @@ private struct FormaMesh {
     let vertices: MTLBuffer
     let indices: MTLBuffer
     let count: Int
+    let shadowRadius: Float
 
     static var layout: MTLVertexDescriptor {
         let layout = MTLVertexDescriptor()
@@ -27,8 +28,8 @@ private struct FormaMesh {
         return layout
     }
 
-    static func load(_ id: String, on device: MTLDevice) throws -> FormaMesh {
-        guard let url = FormaAssets.url(id, extension: "mesh"),
+    static func load(_ product: FormaProduct, on device: MTLDevice) throws -> FormaMesh {
+        guard let url = FormaAssets.url(product.id, extension: "mesh"),
               let file = try? Data(contentsOf: url, options: .mappedIfSafe),
               file.count >= 16, file.starts(with: "FRM1".utf8) else { throw FormaRenderer.Failure.mesh }
         return try file.withUnsafeBytes { bytes in
@@ -49,7 +50,7 @@ private struct FormaMesh {
                   let i = device.makeBuffer(bytes: base + start, length: indices * 2) else {
                 throw FormaRenderer.Failure.graphics
             }
-            return FormaMesh(vertices: v, indices: i, count: indices)
+            return FormaMesh(vertices: v, indices: i, count: indices, shadowRadius: product.shadowRadius)
         }
     }
 }
@@ -148,7 +149,7 @@ final class FormaRenderer {
         shadow = try pipeline("formaShadow", "formaContact", blend: .shadow)
         finish = try pipeline("formaModel", "formaFinish", layout: FormaMesh.layout)
         meshes = try Dictionary(uniqueKeysWithValues: FormaCatalog.shared.products.map {
-            ($0.id, try FormaMesh.load($0.id, on: device))
+            ($0.id, try FormaMesh.load($0, on: device))
         })
     }
 
@@ -279,7 +280,7 @@ final class FormaRenderer {
     private func product(_ placement: Placement, encoder: MTLRenderCommandEncoder) throws {
         guard let mesh = meshes[placement.productID] else { throw Failure.mesh }
         var transforms = placement.transforms
-        var side: Float = (placement.productID == "cove" ? 0.88 : 0.60) * placement.shadowScale
+        var side = 2 * mesh.shadowRadius * placement.shadowScale
         encoder.setRenderPipelineState(shadow)
         encoder.setVertexBytes(&transforms, length: MemoryLayout<Transforms>.stride, index: 1)
         encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 2)

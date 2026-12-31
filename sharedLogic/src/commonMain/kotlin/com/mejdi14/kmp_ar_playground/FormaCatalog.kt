@@ -4,8 +4,9 @@ package com.mejdi14.kmp_ar_playground
 object FormaCatalog {
     val products: List<FormaProduct> = listOf(
         FormaProduct("halo", "Halo", "Table lamp", "Vermilion lacquer", "#e63716", 181, 846),
-        FormaProduct("cove", "Cove", "Lounge chair", "Cobalt wool", "#2652ae", 302, 713),
+        FormaProduct("cove", "Cove", "Lounge chair", "Cobalt wool", "#2652ae", 302, 713, shadowRadius = 0.44f),
         FormaProduct("reed", "Reed", "Ribbed vase", "Sage stoneware", "#91a68a", 455, 568),
+        FormaProduct("island", "Island", "Diorama", "Turquoise water", "#28b9b4", 127, 352, shadowRadius = 0.44f),
     )
 
     fun product(id: String): FormaProduct? = products.firstOrNull { it.id == id }
@@ -19,6 +20,8 @@ class FormaProduct internal constructor(
     val colorHex: String,
     firstCode: Int,
     secondCode: Int,
+    // Fraction of the photo width at 1×. Broad bases need a wider contact shadow.
+    val shadowRadius: Float = 0.30f,
 ) {
     val topLeft = FormaMarker(firstCode, second = false)
     val bottomRight = FormaMarker(secondCode, second = true)

@@ -52,16 +52,20 @@ internal fun FormaCollection(
             return@BoxWithConstraints
         }
         val photoWidth = minOf(maxWidth * 0.46f, maxHeight * 0.24f)
-        val gridPhoto = minOf((maxWidth - 32.dp) / 3, maxHeight * 0.42f)
-        val stack = maxWidth < 264.dp || maxWidth.value / LocalDensity.current.fontScale < 220
+        val count = FormaCatalog.products.size
+        val gap = 16.dp
+        val columnWidth = (maxWidth - gap * (count - 1)) / count
+        val gridPhoto = minOf(columnWidth, maxHeight * 0.42f)
+        val fontScale = LocalDensity.current.fontScale
+        val stack = maxWidth < 264.dp || maxWidth - photoWidth - gap < 120.dp * fontScale
         Column(
             Modifier.align(Alignment.TopCenter).widthIn(max = if (wide) 1080.dp else 580.dp)
                 .fillMaxSize().verticalScroll(scroll),
         ) {
             CollectionHeader("Back", onBack)
             Spacer(Modifier.height(12.dp))
-            if (wide) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (wide && columnWidth >= 132.dp * fontScale) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     FormaCatalog.products.forEach { product ->
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             StudioPhoto(product, photos, Modifier.size(gridPhoto))
@@ -189,8 +193,15 @@ private fun ProductDetails(product: FormaProduct, photos: StudioPhotos, onSelect
     }
     Spacer(Modifier.height(10.dp))
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val compact = maxWidth.value / LocalDensity.current.fontScale < 210
-        val thumbnails = maxWidth.value / LocalDensity.current.fontScale >= 300
+        val products = FormaCatalog.products
+        val gap = 8.dp
+        val labelWidth = 66.dp * LocalDensity.current.fontScale
+        val columns = when {
+            maxWidth >= labelWidth * products.size + gap * (products.size - 1) -> products.size
+            maxWidth >= labelWidth * 2 + gap -> 2
+            else -> 1
+        }
+        val thumbnails = (maxWidth - gap * (columns - 1)) / columns >= labelWidth + 42.dp
         val option = @Composable { item: FormaProduct, modifier: Modifier ->
             val selected = item == product
             Column(
@@ -211,11 +222,11 @@ private fun ProductDetails(product: FormaProduct, photos: StudioPhotos, onSelect
                 }
             }
         }
-        if (compact) {
-            Column { FormaCatalog.products.forEach { option(it, Modifier.fillMaxWidth()) } }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FormaCatalog.products.forEach { option(it, Modifier.weight(1f)) }
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            products.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    row.forEach { option(it, Modifier.weight(1f)) }
+                }
             }
         }
     }

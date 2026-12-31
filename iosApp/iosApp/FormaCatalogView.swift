@@ -79,18 +79,9 @@ struct FormaChooser: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        // A single large study and two smaller stills, all uncropped.
-                        GeometryReader { photos in
-                            let side = photos.size.height
-                            HStack(spacing: 3) {
-                                ProductPhoto(product: products[0]).frame(width: side)
-                                VStack(spacing: 6) {
-                                    ForEach(products.dropFirst(), id: \.id) { ProductPhoto(product: $0) }
-                                }
-                                .frame(width: (side - 6) / 2)
-                            }
+                        HStack(spacing: 6) {
+                            ForEach(products, id: \.id) { ProductPhoto(product: $0) }
                         }
-                        .aspectRatio(1.5, contentMode: .fit)
                     }
                     .frame(maxWidth: 470)
 
@@ -151,6 +142,8 @@ struct FormaCatalogView: View {
     let close: () -> Void
     @State private var selected: FormaProduct?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var cardWidth: CGFloat = 142
+    @ScaledMetric(relativeTo: .body) private var choiceWidth: CGFloat = 86
     private let products = FormaCatalog.shared.products
 
     var body: some View {
@@ -160,7 +153,7 @@ struct FormaCatalogView: View {
                 board(product, in: proxy.size, wide: wide)
                     .modifier(KeepBoardAwake())
             } else {
-                collection(in: proxy.size, columns: wide && !typeSize.isAccessibilitySize)
+                collection(in: proxy.size, wide: wide)
             }
         }
         .buttonStyle(.plain)
@@ -187,14 +180,20 @@ struct FormaCatalogView: View {
         }
     }
 
-    private func collection(in size: CGSize, columns: Bool) -> some View {
-        let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+    private func collection(in size: CGSize, wide: Bool) -> some View {
+        let gap: CGFloat = 18
+        let count = CGFloat(products.count)
+        let available = size.width - 40
+        let columnWidth = (min(available, 1040) - gap * (count - 1)) / count
+        let columns = wide && !typeSize.isAccessibilitySize && columnWidth >= cardWidth
+        let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: gap))
                              : AnyLayout(VStackLayout(spacing: 0))
-        let stacked = columns || typeSize.isAccessibilitySize
+        let rowWidth = min(available, 580)
+        let stacked = columns || typeSize.isAccessibilitySize || rowWidth * 0.57 - 16 < cardWidth
         let rowLayout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                                 : AnyLayout(HStackLayout(spacing: 16))
-        let side = columns ? min((min(size.width - 40, 1040) - 36) / 3, size.height * 0.44)
-                           : min((size.width - 40) * (stacked ? 0.9 : 0.43), 250)
+        let side = columns ? min(columnWidth, size.height * 0.44)
+                           : min(rowWidth * (stacked ? 0.9 : 0.43), 250)
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
@@ -244,7 +243,10 @@ struct FormaCatalogView: View {
         // Keep all four corners visible even while the user scrolls enlarged controls.
         let side = max(0, wide ? min(size.height - 16, size.width * 0.51)
                                : min(size.width - 24, size.height * 0.54, 620))
-        let layout = wide ? AnyLayout(HStackLayout(spacing: 22)) : AnyLayout(VStackLayout(spacing: 12))
+        let maxWidth: CGFloat = wide ? 1120 : 620
+        let gap: CGFloat = 22
+        let controlWidth = min(size.width - 24, maxWidth) - (wide ? side + gap : 0)
+        let layout = wide ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: 12))
         return layout {
             if !wide { header }
             ProductPhoto(product: product)
@@ -264,22 +266,30 @@ struct FormaCatalogView: View {
                             Text(product.finish).font(.subheadline)
                         }
                     }
-                    choices
+                    choices(width: controlWidth)
                     Text("Lay this phone flat. Turn up the brightness and avoid glare. Frame both squares on Phone 2.")
                         .font(.subheadline).foregroundStyle(FormaStyle.muted)
                 }
                 .padding(.bottom, 8)
             }
         }
-        .frame(maxWidth: wide ? 1120 : 620)
+        .frame(maxWidth: maxWidth)
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var choices: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6))
-                                                  : AnyLayout(HStackLayout(spacing: 10))
-        return layout {
+    private func choices(width: CGFloat) -> some View {
+        let gap: CGFloat = 10
+        let count: Int
+        if typeSize.isAccessibilitySize || width < 2 * choiceWidth + gap {
+            count = 1
+        } else if width < CGFloat(products.count) * (choiceWidth + gap) - gap {
+            count = 2
+        } else {
+            count = products.count
+        }
+        let columns = Array(repeating: GridItem(.flexible(), spacing: gap), count: count)
+        return LazyVGrid(columns: columns, spacing: 6) {
             ForEach(products, id: \.id) { product in
                 let current = product.id == selected?.id
                 Button {
