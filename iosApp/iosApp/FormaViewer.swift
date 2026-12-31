@@ -129,15 +129,16 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
             return
         }
         guard let sample else { return }
-        // Keep drawing on display ticks even if capture stalls. Repaint the bare
-        // preview as soon as the shared tracker's hold interval expires.
-        let pose = sample.rotation == rotation && sample.pose?.isFresh(nowMillis: now) == true ? sample.pose : nil
+        // Age the last accepted observation on every display tick, even on a repeated frame.
+        let visibility = sample.pose?.visibility(nowMillis: now) ?? 0
         frames.submit {
             do {
-                guard let commands = try renderer.encode(sample, rotation: rotation, pose: pose, in: view) else {
+                guard let (commands, name) = try renderer.encode(
+                    sample, rotation: rotation, visibility: visibility, in: view
+                ) else {
                     return nil
                 }
-                let next = Status.live(pose?.product.name)
+                let next = Status.live(name)
                 let update: @MainActor @Sendable (Bool) -> Void = { [weak self, weak capture] failed in
                     guard let self, let capture, self.capture === capture else { return }
                     if failed {

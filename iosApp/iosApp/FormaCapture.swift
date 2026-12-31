@@ -32,7 +32,7 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
     private var observers: [NSObjectProtocol] = []
     private var fieldOfView = 0.0
-    private lazy var tracker = FormaTracker()
+    private lazy var tracker = FormaTrackerKt.handheldFormaTracker()
     private var lastTimestamp: Int64 = -1
     private var lastRotation: Int32?
 

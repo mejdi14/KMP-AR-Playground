@@ -76,6 +76,7 @@ final class FormaRenderer {
     private let queue: MTLCommandQueue
     private let cache: CVMetalTextureCache
     private let preview: MTLRenderPipelineState
+    private let fade: MTLRenderPipelineState
     private let shadow: MTLRenderPipelineState
     private let finish: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
@@ -102,8 +103,9 @@ final class FormaRenderer {
         self.cache = cache
         self.queue = queue
         self.depth = depth
+        enum Blend { case opaque, shadow, fade }
         func pipeline(_ vertex: String, _ fragment: String, layout: MTLVertexDescriptor? = nil,
-                      blend: Bool = false) throws -> MTLRenderPipelineState {
+                      blend: Blend = .opaque) throws -> MTLRenderPipelineState {
             let pipeline = MTLRenderPipelineDescriptor()
             pipeline.label = fragment
             pipeline.vertexFunction = library.makeFunction(name: vertex)
@@ -113,16 +115,24 @@ final class FormaRenderer {
             pipeline.rasterSampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
             let color = pipeline.colorAttachments[0]!
             color.pixelFormat = Self.colorFormat
-            if blend {
+            switch blend {
+            case .opaque:
+                break
+            case .shadow:
                 color.isBlendingEnabled = true
                 color.sourceRGBBlendFactor = .sourceAlpha
                 color.destinationRGBBlendFactor = .oneMinusSourceAlpha
                 color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            case .fade:
+                color.isBlendingEnabled = true
+                color.sourceRGBBlendFactor = .oneMinusBlendAlpha
+                color.destinationRGBBlendFactor = .blendAlpha
             }
             return try device.makeRenderPipelineState(descriptor: pipeline)
         }
         preview = try pipeline("formaPreview", "formaCamera")
-        shadow = try pipeline("formaShadow", "formaContact", blend: true)
+        fade = try pipeline("formaPreview", "formaCamera", blend: .fade)
+        shadow = try pipeline("formaShadow", "formaContact", blend: .shadow)
         finish = try pipeline("formaModel", "formaFinish", layout: FormaMesh.layout)
         meshes = try Dictionary(uniqueKeysWithValues: FormaCatalog.shared.products.map {
             ($0.id, try FormaMesh.load($0.id, on: device))
@@ -130,31 +140,23 @@ final class FormaRenderer {
     }
 
     @MainActor
-    func encode(_ frame: FormaFrame, rotation: Int32, pose: FormaPose?, in view: MTKView) throws -> MTLCommandBuffer? {
+    func encode(_ frame: FormaFrame, rotation: Int32, visibility: Float,
+                in view: MTKView) throws -> (commands: MTLCommandBuffer, productName: String?)? {
         guard view.drawableSize.width > 0, view.drawableSize.height > 0,
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return nil }
         guard let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.graphics }
-        let width = drawable.texture.width, height = drawable.texture.height
-        do {
-            try camera(frame.image, rotation: rotation, width: width, height: height,
-                       commands: commands, encoder: encoder)
-            if let pose, pose.camera.rotationDegrees == rotation,
-               let projection = pose.camera.projection(viewWidth: Int32(width), viewHeight: Int32(height),
-                                                       zeroToOneDepth: true) {
-                try product(pose, projection: projection, encoder: encoder)
-            }
-        } catch {
-            encoder.endEncoding()
-            throw error
-        }
-        encoder.endEncoding()
+        let name = try drawScene(frame, rotation: rotation, visibility: visibility,
+                                 width: drawable.texture.width, height: drawable.texture.height,
+                                 commands: commands, encoder: encoder)
         commands.present(drawable)
-        return commands
+        return (commands, name)
     }
 
-    private func camera(_ image: CVPixelBuffer, rotation: Int32, width: Int, height: Int,
-                        commands: MTLCommandBuffer, encoder: MTLRenderCommandEncoder) throws {
+    private func drawScene(_ frame: FormaFrame, rotation: Int32, visibility: Float, width: Int, height: Int,
+                           commands: MTLCommandBuffer, encoder: MTLRenderCommandEncoder) throws -> String? {
+        defer { encoder.endEncoding() }
+        let image = frame.image
         func plane(_ index: Int, format: MTLPixelFormat) throws -> (CVMetalTexture, MTLTexture) {
             var wrapper: CVMetalTexture?
             let status = CVMetalTextureCacheCreateTextureFromImage(
@@ -183,13 +185,28 @@ final class FormaRenderer {
         var coefficients: SIMD4<Float> = matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
             ? SIMD4(1.5748, -0.187324, -0.468124, 1.8556)
             : SIMD4(1.402, -0.344136, -0.714136, 1.772)
-        encoder.setRenderPipelineState(preview)
-        encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
-        encoder.setVertexBytes(&degrees, length: MemoryLayout.size(ofValue: degrees), index: 1)
-        encoder.setFragmentBytes(&coefficients, length: MemoryLayout.size(ofValue: coefficients), index: 0)
-        encoder.setFragmentTexture(luma.1, index: 0)
-        encoder.setFragmentTexture(chroma.1, index: 1)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        func drawCamera(_ pipeline: MTLRenderPipelineState) {
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
+            encoder.setVertexBytes(&degrees, length: MemoryLayout.size(ofValue: degrees), index: 1)
+            encoder.setFragmentBytes(&coefficients, length: MemoryLayout.size(ofValue: coefficients), index: 0)
+            encoder.setFragmentTexture(luma.1, index: 0)
+            encoder.setFragmentTexture(chroma.1, index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        drawCamera(preview)
+        guard visibility > 0, frame.rotation == rotation, let pose = frame.pose,
+              pose.camera.rotationDegrees == rotation,
+              let projection = pose.camera.projection(viewWidth: Int32(width), viewHeight: Int32(height),
+                                                      zeroToOneDepth: true) else { return nil }
+        try product(pose, projection: projection, encoder: encoder)
+        if visibility < 1 {
+            // Fade the completed scene as a unit so hidden mesh surfaces stay hidden.
+            encoder.setDepthStencilState(nil)
+            encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: visibility)
+            drawCamera(fade)
+        }
+        return pose.product.name
     }
 
     private func product(_ pose: FormaPose, projection: KotlinFloatArray,
