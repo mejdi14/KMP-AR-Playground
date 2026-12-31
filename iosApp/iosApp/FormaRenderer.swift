@@ -28,8 +28,14 @@ private struct FormaMesh {
         return layout
     }
 
-    static func load(_ product: FormaProduct, on device: MTLDevice) throws -> FormaMesh {
-        guard let url = FormaAssets.url(product.id, extension: "mesh"),
+    func draw(on encoder: MTLRenderCommandEncoder) {
+        encoder.setVertexBuffer(vertices, offset: 0, index: 0)
+        encoder.drawIndexedPrimitives(type: .triangle, indexCount: count, indexType: .uint16,
+                                      indexBuffer: indices, indexBufferOffset: 0)
+    }
+
+    static func load(_ product: FormaProduct, part: String = "", on device: MTLDevice) throws -> FormaMesh {
+        guard let url = FormaAssets.url(product.id + part, extension: "mesh"),
               let file = try? Data(contentsOf: url, options: .mappedIfSafe),
               file.count >= 16, file.starts(with: "FRM1".utf8) else { throw FormaRenderer.Failure.mesh }
         return try file.withUnsafeBytes { bytes in
@@ -94,6 +100,7 @@ final class FormaRenderer {
     private let shadow: MTLRenderPipelineState
     private let finish: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
+    private let island: Island
     private let meshes: [String: FormaMesh]
     private static let colorFormat = MTLPixelFormat.bgra8Unorm_srgb
 
@@ -117,7 +124,7 @@ final class FormaRenderer {
         self.cache = cache
         self.queue = queue
         self.depth = depth
-        enum Blend { case opaque, shadow, fade }
+        enum Blend { case opaque, alpha, fade }
         func pipeline(_ vertex: String, _ fragment: String, layout: MTLVertexDescriptor? = nil,
                       blend: Blend = .opaque) throws -> MTLRenderPipelineState {
             let pipeline = MTLRenderPipelineDescriptor()
@@ -132,7 +139,7 @@ final class FormaRenderer {
             switch blend {
             case .opaque:
                 break
-            case .shadow:
+            case .alpha:
                 color.isBlendingEnabled = true
                 color.sourceRGBBlendFactor = .sourceAlpha
                 color.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -146,11 +153,26 @@ final class FormaRenderer {
         }
         preview = try pipeline("formaPreview", "formaCamera")
         fade = try pipeline("formaPreview", "formaCamera", blend: .fade)
-        shadow = try pipeline("formaShadow", "formaContact", blend: .shadow)
+        shadow = try pipeline("formaShadow", "formaContact", blend: .alpha)
         finish = try pipeline("formaModel", "formaFinish", layout: FormaMesh.layout)
         meshes = try Dictionary(uniqueKeysWithValues: FormaCatalog.shared.products.map {
             ($0.id, try FormaMesh.load($0, on: device))
         })
+        descriptor.isDepthWriteEnabled = false
+        guard let readOnlyDepth = device.makeDepthStencilState(descriptor: descriptor),
+              let product = FormaCatalog.shared.products.first(where: { $0.id == "island" }) else {
+            throw Failure.graphics
+        }
+        island = try Island(
+            boat: FormaMesh.load(product, part: "_boat", on: device),
+            water: FormaMesh.load(product, part: "_water", on: device),
+            glass: FormaMesh.load(product, part: "_glass", on: device),
+            landPipeline: pipeline("formaIsland", "formaTerrain", layout: FormaMesh.layout),
+            boatPipeline: pipeline("formaIsland", "formaBoat", layout: FormaMesh.layout),
+            waterPipeline: pipeline("formaWaves", "formaWater", layout: FormaMesh.layout, blend: .alpha),
+            glassPipeline: pipeline("formaWall", "formaGlass", layout: FormaMesh.layout, blend: .alpha),
+            readOnlyDepth: readOnlyDepth
+        )
     }
 
     private static func boundedScale(_ scale: Float) -> Float {
@@ -286,10 +308,63 @@ final class FormaRenderer {
         encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 2)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-        encoder.setRenderPipelineState(finish)
         encoder.setDepthStencilState(depth)
-        encoder.setVertexBuffer(mesh.vertices, offset: 0, index: 0)
-        encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.count, indexType: .uint16,
-                                      indexBuffer: mesh.indices, indexBufferOffset: 0)
+        if placement.productID == "island" {
+            island.draw(land: mesh, on: encoder)
+        } else {
+            encoder.setRenderPipelineState(finish)
+            mesh.draw(on: encoder)
+        }
+    }
+
+    private struct Island {
+        let boat: FormaMesh
+        let water: FormaMesh
+        let glass: FormaMesh
+        let landPipeline: MTLRenderPipelineState
+        let boatPipeline: MTLRenderPipelineState
+        let waterPipeline: MTLRenderPipelineState
+        let glassPipeline: MTLRenderPipelineState
+        let readOnlyDepth: MTLDepthStencilState
+        private let start = CACurrentMediaTime()
+
+        private func boatPose(at seconds: Float) -> simd_float4x4 {
+            // IslandScene's 30 fps Blender drivers, converted from Z-up to Y-up.
+            let f = seconds * 30
+            let bob = 0.018 * sin(f * 0.071) + 0.007 * sin(f * 0.19 + 1.3)
+            let roll = 0.03 + 0.035 * sin(f * 0.055 + 0.7)
+            let pitch = 0.02 * sin(f * 0.083 + 2.1)
+            let yaw = -0.20943952 + 0.03 * sin(f * 0.021)
+            let rotation = simd_quatf(angle: yaw, axis: [0, 1, 0])
+                * simd_quatf(angle: -pitch, axis: [0, 0, 1])
+                * simd_quatf(angle: roll, axis: [1, 0, 0])
+            var pose = simd_float4x4(rotation)
+            pose.columns.3 = SIMD4(3.25, -0.16 + bob, 0.45, 1)
+            return pose
+        }
+
+        func draw(land: FormaMesh, on encoder: MTLRenderCommandEncoder) {
+            var seconds = Float(CACurrentMediaTime() - start)
+            var identity = matrix_identity_float4x4
+            var pose = boatPose(at: seconds)
+            // FRM1 triangles wind counterclockwise from outside, including the tank walls.
+            encoder.setFrontFacing(.counterClockwise)
+            encoder.setCullMode(.back)
+            encoder.setFragmentBytes(&seconds, length: MemoryLayout<Float>.size, index: 2)
+            encoder.setVertexBytes(&seconds, length: MemoryLayout<Float>.size, index: 2)
+            encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+            encoder.setRenderPipelineState(landPipeline)
+            land.draw(on: encoder)
+            encoder.setVertexBytes(&pose, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+            encoder.setRenderPipelineState(boatPipeline)
+            boat.draw(on: encoder)
+
+            encoder.setDepthStencilState(readOnlyDepth)
+            encoder.setRenderPipelineState(waterPipeline)
+            water.draw(on: encoder)
+            encoder.setRenderPipelineState(glassPipeline)
+            glass.draw(on: encoder)
+            encoder.setCullMode(.none) // The camera fade is a full-screen triangle.
+        }
     }
 }
