@@ -95,7 +95,7 @@ internal class FormaGl(assets: AssetManager) {
         Matrix.multiplyMM(boardClip, 0, p, 0, tracked.boardToCamera, 0)
         glUseProgram(shadow)
         glUniformMatrix4fv(clip, 1, false, boardClip, 0)
-        glUniform1f(radius, if (tracked.product.id == "cove") 0.44f else 0.30f)
+        glUniform1f(radius, tracked.product.shadowRadius)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)

@@ -4,16 +4,19 @@ Either phone can display the catalog. The other phone uses its rear camera
 to place a model above the selected photo. The phones need no network
 connection or pairing.
 
-1. On Phone 1, choose **Open catalog**. Tap **View in 3D** under Halo
-   (lamp), Cove (chair) or Reed (vase). Lay the phone flat, raise the screen
-   brightness and avoid glare.
+1. On Phone 1, choose **Open catalog**. Scroll to Halo (lamp), Cove (chair),
+   Reed (vase) or Island (diorama) and tap **View in 3D**. Lay the phone
+   flat, raise the screen brightness and avoid glare.
 2. On Phone 2, choose **Start AR camera** and allow camera access. Frame the
    whole square photo, including the black squares at top left and bottom
    right. Move closer if the squares are small. Tilt the camera slightly
    to see the gap between the model and its shadow.
 3. While tracking the photo, tap another product name on Phone 1 to
-   switch models. **Collection** returns to the list. **Close** exits
-   the viewer.
+   switch models. On small screens, scroll the controls beside or below
+   the photo. **Collection** returns to the list. **Close** exits the viewer.
+
+Island is a static miniature. Move the camera around it to see the boat,
+jetty and tree from different angles. The turquoise water is opaque.
 
 The chooser and catalog never request camera access. The Forma viewer processes
 frames on the camera phone without saving or transmitting them. Closing it or
@@ -33,7 +36,7 @@ you close the viewer.
    The viewer keeps that product. You can move Phone 1 out of the way.
 2. Move the iPhone slowly over a well-lit table. When prompted, tap near
    the center of the tabletop to place the model. At 1×, its longest
-   dimension is **15 cm**. All three products use this preview size
+   dimension is **15 cm**. All four products use this preview size
    regardless of their actual dimensions.
 3. Drag with one finger to slide the model along the table. Tap again
    to place it at another spot facing you. Pinch or use the same size
@@ -81,8 +84,11 @@ Run once with Android displaying the catalog and iPhone viewing it, then
 swap roles.
 
 - Start with camera permission unset. The chooser and collection should
-  show plain photos without a permission prompt. Each **View in 3D** action
-  should add exactly two markers to the selected square photo.
+  show all four plain photos without a permission prompt. Each **View in 3D**
+  action should add exactly two markers to the selected square photo.
+- On a narrow screen and in landscape, switch from Halo to Island and back
+  with enlarged text. All four names should be reachable without scrolling
+  either marker offscreen.
 - Deny access in the viewer. Settings should offer a way to restore access.
   Return and frame both markers. The name and model should match the photo.
 - Pan slowly, move closer and tilt the viewer. The shadow should stay on
@@ -107,8 +113,8 @@ swap roles.
 - Resize with both buttons and a pinch. Check both limits, reset to 1×,
   then choose 1.5×. Cover and reframe the markers. Expect 1.5× and the
   same fade and recovery as before.
-- Choose **Try elsewhere**. Switch products on Phone 1 and move it out
-  of view. Expect a live camera with guidance, then the original product
+- Frame Island and choose **Try elsewhere**. Switch products on Phone 1
+  and move it out of view. Expect a live camera with guidance, then Island
   at 1.5× (about 22.5 cm) after tapping the table. Walk around it and
   check that its base stays in place. Drag to an edge, tap a new spot
   and resize. The shadow should stay under the base.
