@@ -8,7 +8,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 ANDROID = Path("androidApp/src/main/assets/forma").resolve()
 IOS = Path("iosApp/iosApp/FormaAssets").resolve()
@@ -53,8 +53,41 @@ def finish(name, values):
     return material
 
 
-def island_material(mesh, packed):
-    # Interpolate the terrain bake and the water gradient across triangles.
+def island_pose(name, positions, normals):
+    # Match the catalog's resting pose in raw Y-up space before placement.
+    boat = np.array([3.25, -0.16, 0.45])
+    yaw = Matrix.Rotation(math.radians(-12), 3, "Y")
+    if name == "island_boat":
+        rotation = np.array(yaw @ Matrix.Rotation(0.03, 3, "X"))
+        positions = positions @ rotation.T + boat
+        normals = normals @ rotation.T
+    elif name == "island_water":
+        # Shaders.kt at time zero. Lower the surface inside the hull.
+        positions = positions.copy()
+        x, _, z = positions.T
+        local = (positions - boat) @ np.array(yaw)
+        radius = (local[:, 0] / 1.18) ** 2 + (local[:, 2] / 0.385) ** 2
+        positions[:, 1] = (
+            0.0045 * np.sin((0.83 * x - 0.55 * z) * 3.1 - np.sin(0.9 * z))
+            + 0.004 * np.sin((-0.47 * x - 0.88 * z) * 4.3 + np.sin(1.1 * x))
+            + 0.003 * np.sin((0.62 * x + 0.78 * z) * 6.7)
+            + 0.0022 * np.sin((-0.95 * x + 0.31 * z) * 9.4)
+            + 0.0016 * np.sin((0.21 * x - 0.98 * z) * 13.1)
+            - 0.21 * np.clip((1.13 - radius) * 3, 0, 1)
+        )
+        positions[np.maximum(abs(x), abs(z)) >= 4.496, 1] = 0
+        normals = None  # Let Cycles smooth the displaced surface.
+    return positions, normals
+
+
+def island_material(mesh, packed, positions):
+    # Approximate Shaders.kt absorption along the fixed orthographic view.
+    eye = np.array(VIEWS["island"][1])
+    ray = eye / np.linalg.norm(eye)
+    distance = np.maximum(0, (([4.496, 0, 4.496] - positions) / ray).min(axis=1))
+    depth = np.maximum(0, -positions[:, 1])
+    attenuation = np.exp(-np.outer(distance + 0.9 * depth, [0.62, 0.105, 0.15]))
+    scatter = np.outer(1 - np.exp(-0.3 * distance), [0.006, 0.17, 0.145])
     # Each attribute's alpha stores the corresponding finish parameter.
     material = finish("island", np.zeros(8))
     tree = material.node_tree
@@ -64,6 +97,9 @@ def island_material(mesh, packed):
         if offset == 0:
             rgb = values[:, :3]
             values[:, :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+            values[:, :3] *= attenuation
+        else:
+            values[:, :3] += scatter
         attr = mesh.color_attributes.new(name=color, type="FLOAT_COLOR", domain="POINT")
         attr.data.foreach_set("color", values.astype(np.float32).ravel())
         node = tree.nodes.new("ShaderNodeVertexColor")
@@ -73,7 +109,7 @@ def island_material(mesh, packed):
     mesh.materials.append(material)
 
 
-def product(name):
+def product_part(name):
     data = (ANDROID / f"forma_{name}.mesh").read_bytes()
     magic, count, elements, stride = struct.unpack_from("<4sIII", data)
     if magic != b"FRM1" or stride != 32:
@@ -87,12 +123,23 @@ def product(name):
         faces = faces[np.sort(first)]
     # Rotate +90 degrees around X to change Y-up to Z-up.
     rotation = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=np.float32)
+    positions, normals = vertices["f0"], vertices["f1"]
+    if name.startswith("island"):
+        raw, normals = island_pose(name, positions, normals)
+        positions = raw * 0.08463884 + [0.02854079, 0.25307013, 0.00355953]
     mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata((vertices["f0"] @ rotation).tolist(), [], faces.tolist())
+    mesh.from_pydata((positions @ rotation).tolist(), [], faces.tolist())
     mesh.shade_smooth()
-    mesh.normals_split_custom_set_from_vertices((vertices["f1"] @ rotation).tolist())
-    if name == "island":
-        island_material(mesh, vertices["f2"])
+    if normals is not None:
+        mesh.normals_split_custom_set_from_vertices((normals @ rotation).tolist())
+    if name in ("island", "island_boat"):
+        island_material(mesh, vertices["f2"], raw)
+        return put(name, mesh)
+    if name in ("island_water", "island_glass"):
+        material = finish(name, vertices["f2"][0] / 255.0)
+        shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        shader.inputs["Alpha"].default_value = 0.24 if name == "island_water" else 0.06
+        mesh.materials.append(material)
         return put(name, mesh)
     finishes, slots = np.unique(vertices["f2"][faces[:, 0]], axis=0, return_inverse=True)
     for values in finishes:
@@ -158,7 +205,10 @@ def photograph(name, width, offset, shift):
     target_height = 0.425 if name == "island" else 0.5
     scene.camera = put("Catalog", camera, eye + Vector((0, 0, target_height)))
     scene.camera.rotation_euler = (-eye).to_track_quat("-Z", "Y").to_euler()
-    product(name)
+    product_part(name)
+    if name == "island":
+        for part in ("island_boat", "island_water", "island_glass"):
+            product_part(part)
     studio(eye)
     output = ANDROID / f"forma_{name}.jpg"
     scene.render.filepath = str(output)
