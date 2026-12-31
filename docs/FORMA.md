@@ -15,8 +15,9 @@ connection or pairing.
    switch models. On small screens, scroll the controls beside or below
    the photo. **Collection** returns to the list. **Close** exits the viewer.
 
-Island is a static miniature. Move the camera around it to see the boat,
-jetty and tree from different angles. The turquoise water is opaque.
+The Island catalog photo stays still. In the AR viewer, the rowboat rocks
+beside the jetty and ripples catch the sunlight. Look down through the
+water or through the glass sides to see shifting light on the seabed.
 
 The chooser and catalog never request camera access. The Forma viewer processes
 frames on the camera phone without saving or transmitting them. Closing it or
@@ -91,6 +92,14 @@ swap roles.
   either marker offscreen.
 - Deny access in the viewer. Settings should offer a way to restore access.
   Return and frame both markers. The name and model should match the photo.
+- Frame Island and hold the viewer steady for a few seconds. The boat,
+  seats and oars should move together while the jetty and tree stay fixed.
+  Look inside the boat from above. The water should meet the hull without
+  crossing the seats or leaving a gap around the boat.
+- Tilt toward the glass sides. Reflections should change with the angle,
+  the seabed should remain visible through the turquoise water, and the
+  ripples should meet the glass without opening a seam. Switch to Halo,
+  Cove and Reed. Each should appear solid with no water or glass left over.
 - Pan slowly, move closer and tilt the viewer. The shadow should stay on
   the photo with the model above it. On iPhone, briefly cover one marker
   while moving gently. With a clear view of the other marker, the model
@@ -117,7 +126,10 @@ swap roles.
   and move it out of view. Expect a live camera with guidance, then Island
   at 1.5× (about 22.5 cm) after tapping the table. Walk around it and
   check that its base stays in place. Drag to an edge, tap a new spot
-  and resize. The shadow should stay under the base.
+  and resize. The shadow should stay under the base. The boat and water
+  should keep moving together at every size, with the glass on the table.
+  Return to the Island photo and check that the whole miniature floats
+  above the screen again.
 - Rotate in both modes and increase the system text size. Check that the
   controls remain reachable, the camera stays upright and gestures work
   in the open camera area. With VoiceOver, check the size and button labels.

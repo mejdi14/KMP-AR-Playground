@@ -12,8 +12,7 @@ node tools/forma/export.mjs
 ```
 
 Only the offline conversion uses Three.js. The studio IDs are `halo`, `cove`
-and `reed`. The island uses the separate conversion below.
-Each product has one opaque, indexed mesh.
+and `reed`. Each of these three products has one opaque, indexed mesh.
 It is right-handed, Y up, front toward +Z, centered on X and Z, with minimum
 Y zero and longest bounding-box side one. Apply a uniform scale for placement.
 
@@ -33,30 +32,43 @@ python3.13 -m venv "$work/env"
 "$work/env/bin/python" -m pip install bpy==5.2.6 numpy==2.5.5 scipy==1.18.1 scikit-image==0.26.0 fast-simplification==0.2.0
 ```
 
-Both conversion steps run offline. The exporter checks the three input hashes,
-then writes the same `forma_island.mesh` to both platforms. Render the matching
-`forma_island.jpg` from that mesh with the viewer's isometric direction and
-the catalog's studio lighting.
+Both steps run offline. The exporter checks the three input hashes and writes
+the same four FRM1 files to both platforms. The optional second command replaces
+the existing catalog JPEG with a fresh still from those parts. Skip it to keep
+the original tracking photo.
 
 ```sh
 "$work/env/bin/python" tools/forma/island.py "$work/source/islandDiorama/src/jsMain/resources/data"
 "$work/env/bin/python" tools/forma/render.py island
 ```
 
-The export uses `IslandData.kt`'s Y-up buffers and `IslandScene.kt`'s boat
-pose, plant transforms and palettes. It retains the jetty, rope, driftwood,
-hull, seats and oars. The visible limestone is reduced to fit UInt16 indices
-and samples the source normals and baked sRGB albedo with ambient occlusion.
+| File | Geometry in original Y-up units |
+| --- | --- |
+| `forma_island.mesh` | Opaque terrain, seabed, stones, tree, plants, jetty, rope and driftwood |
+| `forma_island_boat.mesh` | Unposed local hull, seats and oars, all moving together |
+| `forma_island_water.mesh` | Upward-facing 161 × 161 grid at Y = 0 |
+| `forma_island_glass.mesh` | Four outward-facing walls at X or Z = ±4.496, from Y = −2.99 to 0 |
+
+Use the boat pose from `IslandScene.kt` and displace the water in raw units.
+The boat's resting transform is X rotation 0.03 radians followed by Y rotation
+−12° and translation (3.25, −0.16, 0.45). For Island alone, transform every
+posed position to product space with
+`p = raw * 0.08463884 + (0.02854079, 0.25307013, 0.00355953)`.
+Draw opaque geometry first. Blend the water and glass with depth writes off.
+The shaders supply transparency and underwater lighting.
+
+The export reduces the full limestone surface to fit UInt16 indices and
+samples the source normals and baked sRGB albedo with ambient occlusion.
+It retains all 90 boulders and the largest 20 pebbles of each prototype.
 The tree keeps its trunk and main branches. A density surface from all
 127,148 leaf positions fills the crown, with individual leaves around the
 edges. Seeded plant sampling and simpler blades, fronds and shrubs bound the
 vertex count. Thin foliage uses reversed index copies for native culling.
 
-FRM1 is opaque and static. The water mesh samples the ripple formula in
-`Shaders.kt` at time zero. Fixed rays into the original terrain bake depth,
-absorption and scatter into the surface and four walls. The rim and a small
-emission term keep the tank readable. There is no view-dependent transmission,
-separate underwater stones, wildlife, wind or boat motion.
+For a new still, the offline renderer poses the boat at rest, samples the
+waves at time zero and approximates underwater attenuation along the fixed
+camera direction. The transparent panels reveal the actual terrain. A new
+render will differ from the original JPEG, which used baked water colors.
 
 ## FRM1 mesh layout
 

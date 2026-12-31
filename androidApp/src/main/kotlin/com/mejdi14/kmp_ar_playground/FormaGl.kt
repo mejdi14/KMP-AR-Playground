@@ -7,6 +7,7 @@ import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
+import kotlin.math.sin
 
 /** All names belong to one non-preserved EGL context and die together on pause or context loss. */
 internal class FormaGl(assets: AssetManager) {
@@ -25,7 +26,10 @@ internal class FormaGl(assets: AssetManager) {
     private val model = program(FormaShaders.MODEL_VERTEX, FormaShaders.MODEL_FRAGMENT)
     private val projection = glGetUniformLocation(model, "projection")
     private val modelToCamera = glGetUniformLocation(model, "modelToCamera")
-    private val meshes = FormaCatalog.products.associate { it.id to ProductMesh(assets, it.id) }
+    private val meshes = FormaCatalog.products
+        .filter { it.id != "island" }
+        .associate { it.id to ProductMesh(assets, it.id) }
+    private val island = IslandScene(assets)
     private var camera: FormaCamera? = null
     private var display = -1
     private var pose: FormaPose? = null
@@ -101,15 +105,76 @@ internal class FormaGl(assets: AssetManager) {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         glDisable(GL_BLEND)
 
-        glUseProgram(model)
-        glUniformMatrix4fv(projection, 1, false, p, 0)
-        glUniformMatrix4fv(modelToCamera, 1, false, tracked.modelToCamera, 0)
         glEnable(GL_DEPTH_TEST)
         glEnable(GL_CULL_FACE)
-        meshes.getValue(tracked.product.id).draw()
-        glDisable(GL_CULL_FACE)
-        glDisable(GL_DEPTH_TEST)
+        try {
+            if (tracked.product.id == "island") {
+                island.draw(p, tracked.modelToCamera)
+            } else {
+                glUseProgram(model)
+                glUniformMatrix4fv(projection, 1, false, p, 0)
+                glUniformMatrix4fv(modelToCamera, 1, false, tracked.modelToCamera, 0)
+                meshes.getValue(tracked.product.id).draw()
+            }
+        } finally {
+            glDisable(GL_CULL_FACE)
+            glDisable(GL_DEPTH_TEST)
+        }
         return tracked.product
+    }
+}
+
+private class IslandScene(assets: AssetManager) {
+    private val shader = program(FormaIslandShaders.VERTEX, FormaIslandShaders.FRAGMENT)
+    private val projection = glGetUniformLocation(shader, "projection")
+    private val modelToCamera = glGetUniformLocation(shader, "modelToCamera")
+    private val part = glGetUniformLocation(shader, "part")
+    private val time = glGetUniformLocation(shader, "time")
+    private val boatPose = glGetUniformLocation(shader, "boatPose")
+    private val land = ProductMesh(assets, "island")
+    private val boat = ProductMesh(assets, "island_boat")
+    private val water = ProductMesh(assets, "island_water")
+    private val glass = ProductMesh(assets, "island_glass")
+    private val pose = FloatArray(16)
+    private val start = SystemClock.elapsedRealtimeNanos()
+
+    fun draw(p: FloatArray, transform: FloatArray) {
+        val seconds = (SystemClock.elapsedRealtimeNanos() - start) * 1e-9
+        val f = 30.0 * seconds
+        val bob = 0.018 * sin(f * 0.071) + 0.007 * sin(f * 0.19 + 1.3)
+        val yaw = -0.209439516 + 0.03 * sin(f * 0.021)
+        val pitch = 0.02 * sin(f * 0.083 + 2.1)
+        val roll = 0.03 + 0.035 * sin(f * 0.055 + 0.7)
+        // In the exported Y-up frame, Blender's ZYX rotation becomes Y, -Z, X.
+        Matrix.setIdentityM(pose, 0)
+        Matrix.translateM(pose, 0, 3.25f, (bob - 0.16).toFloat(), 0.45f)
+        Matrix.rotateM(pose, 0, Math.toDegrees(yaw).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(pose, 0, Math.toDegrees(-pitch).toFloat(), 0f, 0f, 1f)
+        Matrix.rotateM(pose, 0, Math.toDegrees(roll).toFloat(), 1f, 0f, 0f)
+
+        glUseProgram(shader)
+        glUniformMatrix4fv(projection, 1, false, p, 0)
+        glUniformMatrix4fv(modelToCamera, 1, false, transform, 0)
+        glUniformMatrix4fv(boatPose, 1, false, pose, 0)
+        glUniform1f(time, seconds.toFloat())
+        glUniform1i(part, FormaIslandShaders.LAND)
+        land.draw()
+        glUniform1i(part, FormaIslandShaders.BOAT)
+        boat.draw()
+
+        // Test against opaque geometry. Keep the camera composite opaque under translucent layers.
+        glDepthMask(false)
+        glEnable(GL_BLEND)
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        try {
+            glUniform1i(part, FormaIslandShaders.WATER)
+            water.draw()
+            glUniform1i(part, FormaIslandShaders.GLASS)
+            glass.draw()
+        } finally {
+            glDisable(GL_BLEND)
+            glDepthMask(true)
+        }
     }
 }
 

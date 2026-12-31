@@ -1,4 +1,4 @@
-"""Convert the pinned islandDiorama web export to one opaque, indexed Forma mesh."""
+"""Convert the pinned islandDiorama web export to four indexed Forma meshes."""
 
 import argparse
 import hashlib
@@ -6,10 +6,8 @@ import json
 import struct
 from pathlib import Path
 
-import bpy  # noqa: F401 - registers mathutils for the offline water bake
 import numpy as np
 from fast_simplification import simplify
-from mathutils.bvhtree import BVHTree
 from scipy.ndimage import gaussian_filter
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -23,7 +21,11 @@ INPUTS = {
     "terrain.bin": "2bf14d00482fb66e808dc6692ee3a3b48e8c88c4c16f659dc97251c6edb13f64",
 }
 OUTPUTS = ("androidApp/src/main/assets/forma", "iosApp/iosApp/FormaAssets")
+HALF = 4.496
+BOTTOM = -2.99
 PALETTES = {
+    "pebble": ("7d867a", "a3a796", "c2bba2"),
+    "boulder": ("6f7d6a", "8f9784", "a9a28a"),
     "leaf": ("2c4a1a", "5a8428", "9db447"),
     "shrub": ("22401a", "466e24", "7f9c3a"),
     "fern": ("2f5a1c", "5f9a2e", "a8c454"),
@@ -104,28 +106,23 @@ class Mesh:
         self.parts.append(part)
         self.count += len(part)
 
-    def write(self):
+    def write(self, name):
         vertices = np.concatenate(self.parts)
         faces = np.vstack(self.faces)
         if self.count > 65536:
             raise ValueError(f"{self.count} vertices exceed UInt16 indexing")
         p = vertices["f0"]
-        extent = np.ptp(p, axis=0)
-        p -= p.min(axis=0) + extent * [0.5, 0, 0.5]
-        p /= extent.max()
         if not np.isfinite(p).all() or not np.allclose(np.linalg.norm(vertices["f1"], axis=1), 1):
             raise ValueError("Invalid position or normal")
         header = struct.pack("<4sIII", b"FRM1", self.count, faces.size, vertices.itemsize)
         data = header + vertices.tobytes() + faces.astype("<u2").tobytes()
         for directory in OUTPUTS:
-            (Path(directory) / "forma_island.mesh").write_bytes(data)
-        print(self.count, "vertices,", len(faces), "triangles,", len(data), "bytes")
+            (Path(directory) / f"forma_{name}.mesh").write_bytes(data)
+        print(name, self.count, "vertices,", len(faces), "triangles,", len(data), "bytes")
         print("Bounds", p.min(axis=0), p.max(axis=0))
 
 
-def props(src, mesh):
-    boat = src.meshes["boat"]["boat"]
-    transform = Rotation.from_euler("xy", [boat["roll"], boat["yaw"]])
+def props(src, mesh, boat):
     for name, color, roughness in (
         ("bark", "564a3c", 0.9),
         ("wood", "8a7760", 0.85),
@@ -155,9 +152,8 @@ def props(src, mesh):
             y = p[:, 1]
             paint = mix(np.array([0.20, 0.045, 0.025]), [0.79, 0.76, 0.66], (y - 0.05) / 0.03)
             tint = srgb(mix(paint, [0.03, 0.16, 0.24], np.minimum(y - 0.25, 0.33 - y) / 0.02))
-        if name.startswith("boat"):
-            p = transform.apply(p) + boat["location"]
-        mesh.add(p, f, tint, roughness)
+        target = boat if name.startswith("boat") else mesh
+        target.add(p, f, tint, roughness)
 
 
 def oriented_hull(p):
@@ -167,6 +163,13 @@ def oriented_hull(p):
     flip = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(axis=1) < 0
     f[flip] = f[flip, ::-1]
     return p, f
+
+
+def reduce_surface(p, f, target):
+    surface, faces = simplify(p, f, target_count=target)
+    # A thin feature can collapse to two opposite copies of one face.
+    _, group = np.unique(np.sort(faces, axis=1), axis=0, return_inverse=True)
+    return surface, faces[np.bincount(group)[group] == 1]
 
 
 def crown(mesh, origins, colors):
@@ -180,10 +183,7 @@ def crown(mesh, origins, colors):
     density = gaussian_filter(density, 1.05)
     p, f, _, _ = marching_cubes(density, 0.24, gradient_direction="ascent")
     p = start + step * p
-    surface, faces = simplify(p, f, target_count=17200)
-    # A tiny isolated clump can collapse to two opposite copies of one face.
-    _, group = np.unique(np.sort(faces, axis=1), axis=0, return_inverse=True)
-    faces = faces[np.bincount(group)[group] == 1]
+    surface, faces = reduce_surface(p, f, 17200)
     # Keep the outer surface front-facing for the native CCW rasterizers.
     a, b, c = surface[faces].transpose(1, 0, 2)
     if np.sum(a * np.cross(b, c)) < 0:
@@ -224,7 +224,12 @@ def plant_shape(kind, base):
     return np.array(p), np.array(f)
 
 
-def plants(src, mesh):
+def fit_tank(p):
+    # The source bed extends to ±4.5 and -3. Leave a small gap for the glass.
+    return np.clip(p, [-HALF + 0.001, BOTTOM, -HALF + 0.001], [HALF - 0.001, np.inf, HALF - 0.001])
+
+
+def instances(src, mesh):
     rng = np.random.default_rng(7919)
     # count per exported set, scale compensation, roughness
     settings = {
@@ -233,6 +238,8 @@ def plants(src, mesh):
         "grass": (75, 1, 0.7),
         "fern": (34, 1, 0.6),
         "shrub": (16, 0.92, 0.7),
+        "pebble": (20, 1, 0.75),
+        "boulder": (None, 1, 0.75),
     }
     for entry in src.instances:
         kind = entry["kind"]
@@ -249,12 +256,20 @@ def plants(src, mesh):
             autumn = rng.random(len(origins)) < 0.04
             colors[autumn] = mix(colors[autumn], linear(rgb("b7a34a")), 0.6)
         colors = srgb(colors)
-        pool = crown(mesh, origins, colors) if kind == "leaf" else np.arange(len(origins))
-        ids = rng.choice(pool, min(count, len(pool)), replace=False)
-        base, faces = plant_shape(kind, src.read(entry["base_position"]))
+        stone = kind in ("pebble", "boulder")
+        scales = src.read(entry["scale"], 1)
+        base = src.read(entry["base_position"])
+        if stone:
+            # Keep all boulders and the largest pebbles of each prototype.
+            ids = np.argsort(scales[:, 0])[::-1][:count]
+            base, faces = reduce_surface(base, src.read(entry["base_index"]), 20)
+        else:
+            pool = crown(mesh, origins, colors) if kind == "leaf" else np.arange(len(origins))
+            ids = rng.choice(pool, min(count, len(pool)), replace=False)
+            base, faces = plant_shape(kind, base)
         rotation = Rotation.from_quat(src.read(entry["quat"], 4)[ids] / 32767).as_matrix()
         p = base @ rotation.transpose(0, 2, 1)
-        p *= src.read(entry["scale"], 1)[ids, None] * scale
+        p *= scales[ids, None] * scale
         p += origins[ids, None]
         f = faces + np.arange(len(ids))[:, None, None] * len(base)
         tint = colors[ids, None] * np.ones((len(base), 1))
@@ -264,98 +279,65 @@ def plants(src, mesh):
             tint *= rng.uniform(0.65, 1.18, (*tint.shape[:2], 1))
             p += rng.normal(0, 0.035, p.shape)
         tint = tint.reshape(-1, 3)
+        if stone:
+            p = fit_tank(p)
         mesh.add(
             p.reshape(-1, 3),
             f.reshape(-1, 3),
             tint,
             roughness,
-            emission=linear(tint) * 0.13,
-            two_sided=kind != "shrub",
+            emission=0 if stone else linear(tint) * 0.13,
+            two_sided=not stone and kind != "shrub",
         )
 
 
-def water(src, mesh, terrain, triangles, albedo):
-    # Project submerged rock onto the tank. The opaque native mesh has no
-    # refraction, so each panel uses a fixed viewing direction into the water.
-    tree = BVHTree.FromPolygons(terrain.tolist(), triangles.tolist(), all_triangles=True)
-    colors = linear(albedo)[triangles].mean(axis=1)
-
-    def underwater(points, ray):
-        hits = [tree.ray_cast(tuple(point), ray) for point in points]
-        index = [i if i is not None else 0 for _, _, i, _ in hits]
-        length = np.array([d if d is not None else 6 for _, _, _, d in hits])
-        depth = np.maximum(0, -points[:, 1] - ray[1] * length)
-        attenuation = np.exp(-np.outer(length + 0.9 * depth, [0.62, 0.105, 0.15]))
-        scatter = np.outer(1 - np.exp(-0.3 * length), [0.006, 0.17, 0.145])
-        return colors[index] * attenuation + scatter
-
-    size = 4.496
-    bottom = -2.99
-    n = 69
-    span = np.linspace(-size, size, n)
-
-    def grid(rows):
-        i = np.arange(n * rows).reshape(rows, n)[:-1, :-1].ravel()
-        return (i[:, None] + [0, n, 1, 1, n, n + 1]).reshape(-1, 3)
-
+def water():
+    # Match the 160 segments per axis in IslandScene. The vertex shader
+    # supplies both the wave displacement and normal in raw scene units.
+    top = Mesh()
+    n = 161
+    span = np.linspace(-HALF, HALF, n)
     x, z = (axis.ravel() for axis in np.meshgrid(span, span))
-    # Shaders.kt waterSurfaceMaterial at t=0, with local plane Y = -Z.
-    height = (
-        0.0045 * np.sin((0.83 * x - 0.55 * z) * 3.1 - np.sin(0.9 * z))
-        + 0.004 * np.sin((-0.47 * x - 0.88 * z) * 4.3 + np.sin(1.1 * x))
-        + 0.003 * np.sin((0.62 * x + 0.78 * z) * 6.7)
-        + 0.0022 * np.sin((-0.95 * x + 0.31 * z) * 9.4)
-        + 0.0016 * np.sin((0.21 * x - 0.98 * z) * 13.1)
-    )
-    edge = np.maximum(abs(x), abs(z)) == size
-    height[edge] = 0
-    p = np.column_stack((x, height, z))
-    shade = underwater(p, (0, -1, 0))
-    shade = shade * 0.73 + [0.012, 0.14, 0.15]
-    shade += np.maximum(height[:, None], 0) * [4, 8, 8]
-    shade[edge] = [0.38, 0.85, 0.78]
-    # Lower the surface inside the hull to keep the benches above dry wood.
-    boat = src.meshes["boat"]["boat"]
-    local = Rotation.from_euler("y", -boat["yaw"]).apply(p - boat["location"])
-    radius = (local[:, 0] / 1.18) ** 2 + (local[:, 2] / 0.385) ** 2
-    p[:, 1] -= 0.21 * np.clip((1.13 - radius) * 3, 0, 1)
-    mesh.add(p, grid(n), srgb(shade), 0.27, shade * 0.1)
+    p = np.column_stack((x, np.zeros_like(x), z))
+    i = np.arange(n * n).reshape(n, n)[:-1, :-1].ravel()
+    f = (i[:, None] + [0, n, 1, 1, n, n + 1]).reshape(-1, 3)
+    top.add(p, f, rgb("449e98"), 0.1)
+    top.write("island_water")
 
-    levels = np.r_[0, -0.035, np.linspace(-0.14, bottom, 17)]
-    u, y = (axis.ravel() for axis in np.meshgrid(span, levels))
-    for k in range(4):
-        rotate = Rotation.from_euler("y", k * np.pi / 2)
-        wall = rotate.apply(np.column_stack((u, y, np.full_like(u, size))))
-        tint = underwater(wall, tuple(rotate.apply([0, -0.32, -0.947])))
-        tint = mix(tint, [0.005, 0.37, 0.36], 0.27 * (1 + y / 3))
-        tint += np.outer(np.exp(1.8 * y), [0.012, 0.16, 0.155])
-        tint[(y == 0) | (abs(u) == size)] = [0.24, 0.72, 0.68]
-        mesh.add(wall, grid(len(levels)), srgb(tint), 0.3, tint * 0.23)
-    floor = np.array(
-        [[-size, bottom, -size], [size, bottom, -size], [size, bottom, size], [-size, bottom, size]]
-    )
-    mesh.add(floor, np.array([[0, 1, 2], [0, 2, 3]]), rgb("24625e"), 0.6)
+    glass = Mesh()
+    # Walk the rim counterclockwise as seen from above. Separate corners
+    # give each pane its own outward normal.
+    corners = [(-HALF, HALF), (HALF, HALF), (HALF, -HALF), (-HALF, -HALF)]
+    for (x, z), (u, v) in zip(corners, corners[1:] + corners[:1]):
+        p = np.array([[x, 0, z], [x, BOTTOM, z], [u, BOTTOM, v], [u, 0, v]])
+        glass.add(p, np.array([[0, 1, 2], [0, 2, 3]]), rgb("bff0e6"), 0.05)
+    glass.write("island_glass")
 
 
 def export(path):
     src = Source(path)
-    mesh = Mesh()
-    props(src, mesh)
-    plants(src, mesh)
+    mesh, boat = Mesh(), Mesh()
+    props(src, mesh, boat)
+    instances(src, mesh)
     terrain = src.meshes["terrain"]
     p, f = src.read(terrain["position"]), src.read(terrain["index"])
     albedo = src.read(terrain["color"]) / 255
-    water(src, mesh, p, f, albedo)
-    # Reserve room for the open shoreline boundary after quadric reduction.
-    visible = f[p[f, 1].max(axis=1) > -0.12]
+    # Simplify the whole closed bed, including the underwater cliffs, sides
+    # and underside. Leave headroom for disconnected components.
     budget = 65536 - mesh.count
-    surface, faces = simplify(p, visible, target_count=2 * (budget - 850))
+    surface, faces = reduce_surface(p, f, 2 * (budget - 64))
     nearest = KDTree(p).query(surface)[1]
     mesh.add(
-        surface, faces, albedo[nearest], 0.9, normals=src.read(terrain["normal"])[nearest] / 127
+        fit_tank(surface),
+        faces,
+        albedo[nearest],
+        0.9,
+        normals=src.read(terrain["normal"])[nearest] / 127,
     )
-    print("Terrain", len(surface), "vertices")
-    mesh.write()
+    print("Terrain", len(mesh.parts[-1]), "vertices")
+    mesh.write("island")
+    boat.write("island_boat")
+    water()
 
 
 if __name__ == "__main__":
