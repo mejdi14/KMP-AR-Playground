@@ -247,11 +247,20 @@ final class FormaRenderer {
         var coefficients: SIMD4<Float> = matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
             ? SIMD4(1.5748, -0.187324, -0.468124, 1.8556)
             : SIMD4(1.402, -0.344136, -0.714136, 1.772)
+        // The YCbCr matrix does not specify the transfer curve or RGB primaries.
+        // Keep the existing sRGB interpretation for untagged SDR frames.
+        let transfer = CVBufferCopyAttachment(image, kCVImageBufferTransferFunctionKey, nil) as? String
+        let primaries = CVBufferCopyAttachment(image, kCVImageBufferColorPrimariesKey, nil) as? String
+        var colorFlags = SIMD2<UInt32>(
+            transfer == kCVImageBufferTransferFunction_ITU_R_709_2 as String ? 1 : 0,
+            primaries == kCVImageBufferColorPrimaries_P3_D65 as String ? 1 : 0
+        )
         func drawCamera(_ pipeline: MTLRenderPipelineState) {
             encoder.setRenderPipelineState(pipeline)
             encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
             encoder.setVertexBytes(&degrees, length: MemoryLayout.size(ofValue: degrees), index: 1)
             encoder.setFragmentBytes(&coefficients, length: MemoryLayout.size(ofValue: coefficients), index: 0)
+            encoder.setFragmentBytes(&colorFlags, length: MemoryLayout.size(ofValue: colorFlags), index: 1)
             encoder.setFragmentTexture(luma.1, index: 0)
             encoder.setFragmentTexture(chroma.1, index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

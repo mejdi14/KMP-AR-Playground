@@ -310,19 +310,22 @@ struct FormaViewer: View {
         ZStack {
             FormaCameraSurface(controller: controller)
                 .ignoresSafeArea().accessibilityHidden(true)
-            if controller.status.isLive {
-                LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .top, endPoint: .center)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            } else {
+            if !controller.status.isLive {
                 FormaStyle.ink.ignoresSafeArea()
             }
             GeometryReader { proxy in
                 VStack(spacing: 8) {
                     HStack {
-                        if !typeSize.isAccessibilitySize { FormaWordmark().allowsHitTesting(false) }
+                        if !typeSize.isAccessibilitySize {
+                            FormaWordmark()
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 2)
+                                .background(FormaStyle.ink.opacity(0.94), in: Capsule())
+                                .allowsHitTesting(false)
+                        }
                         Spacer()
                         action("Close") { controller.close(close) }
+                            .layoutPriority(1)
                             .disabled(controller.status == .closing)
                             .accessibilityIdentifier("forma.camera.close")
                     }
