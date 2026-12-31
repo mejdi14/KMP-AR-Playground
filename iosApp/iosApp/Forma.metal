@@ -23,15 +23,30 @@ vertex FormaPreview formaPreview(uint index [[vertex_id]], constant float2 &crop
     return {float4(screen * float2(2, -2) + float2(-1, 1), 0, 1), uv};
 }
 
+static float3 formaCameraLinear(float3 rgb, bool rec709Transfer, bool p3Primaries) {
+    float3 linear = rec709Transfer
+        ? select(pow((rgb + 0.099f) / 1.099f, float3(1.0f / 0.45f)), rgb / 4.5f, rgb < 0.081f)
+        : formaLinear(rgb);
+    if (p3Primaries) {
+        // P3 D65 to sRGB, both in linear light. Metal matrices are column-major.
+        const float3x3 p3ToSRGB(float3(1.224940f, -0.042057f, -0.019638f),
+                                float3(-0.224940f, 1.042057f, -0.078636f),
+                                float3(0, 0, 1.098274f));
+        linear = saturate(p3ToSRGB * linear);
+    }
+    return linear;
+}
+
 fragment float4 formaCamera(FormaPreview in [[stage_in]], texture2d<float> luma [[texture(0)]],
-                            texture2d<float> chroma [[texture(1)]], constant float4 &coefficients [[buffer(0)]]) {
+                            texture2d<float> chroma [[texture(1)]], constant float4 &coefficients [[buffer(0)]],
+                            constant uint2 &colorFlags [[buffer(1)]]) {
     constexpr sampler image(filter::linear, address::clamp_to_edge);
     float y = luma.sample(image, in.uv).r;
     float2 cbcr = chroma.sample(image, in.uv).rg - 128.0f / 255.0f;
     float3 rgb = y + cbcr.x * float3(0, coefficients.y, coefficients.w)
                    + cbcr.y * float3(coefficients.x, coefficients.z, 0);
     // The target encodes sRGB after lighting and shadow blending.
-    return float4(formaLinear(saturate(rgb)), 1);
+    return float4(formaCameraLinear(saturate(rgb), colorFlags.x != 0, colorFlags.y != 0), 1);
 }
 
 struct FormaTransforms {

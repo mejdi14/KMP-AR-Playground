@@ -3,31 +3,11 @@ import MetalKit
 import SharedLogic
 import SwiftUI
 
-private extension FormaPhotoMode {
-    var guidance: String {
-        switch self {
-        case .twoCodes: return "Frame both black codes on Phone 1. Move closer if needed."
-        case .oneCode: return "Frame either code on Phone 1. One is enough."
-        case .screenLock: return "Show both codes on Phone 1 and frame the whole photo."
-        }
-    }
-}
-
 @MainActor
 private final class FormaViewerController: NSObject, ObservableObject, MTKViewDelegate {
     struct Product: Equatable {
         let id: String
         let name: String
-        let markerCount: Int32
-        let canHideCodes: Bool
-
-        var source: String {
-            switch markerCount {
-            case 0: return "Tracking photo details"
-            case 1: return "Tracking one code"
-            default: return "Tracking two codes"
-            }
-        }
     }
 
     enum Status: Equatable {
@@ -43,7 +23,6 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
     }
 
     @Published private(set) var status = Status.paused
-    @Published private(set) var mode = FormaPhotoMode.twoCodes
     @Published private(set) var tableProduct: Product?
     @Published private(set) var scale: Float = 1
     private weak var surface: MTKView?
@@ -76,16 +55,6 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
         scale = min(4, max(0.25, value))
     }
 
-    func selectMode(_ next: FormaPhotoMode) {
-        guard case .live = status, let capture, next != mode else { return }
-        // Cover the last drawable and ignore its GPU completion until a new sample is drawn.
-        generation += 1
-        status = .starting
-        mode = next
-        capture.select(next)
-        started = FormaCapture.now
-    }
-
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         guard status.isLive, status != .live(nil) else { return }
         if gesture.state == .ended {
@@ -109,7 +78,7 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
     }
 
     func tryElsewhere(_ product: Product) {
-        guard case .live(let current?) = status, current.id == product.id, FormaTableSession.isSupported else { return }
+        guard status == .live(product), FormaTableSession.isSupported else { return }
         tableProduct = product
         stop(.starting)
         start()
@@ -201,7 +170,7 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
             }
             return
         }
-        let run = FormaCapture(mode: mode)
+        let run = FormaCapture()
         capture = run
         run.start(device: device) { [weak self, weak run] result in
             guard let self, let run, self.capture === run else { return }
@@ -278,8 +247,7 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
             // Only offer the product actually drawn, even if a newer sample has already arrived.
             let product: Product?
             if let name, let pose = sample.pose {
-                product = Product(id: pose.product.id, name: name, markerCount: pose.markerCount,
-                                  canHideCodes: pose.canHideCodes(frameMillis: sample.timestamp, nowMillis: now))
+                product = Product(id: pose.product.id, name: name)
             } else {
                 product = nil
             }
@@ -342,28 +310,18 @@ struct FormaViewer: View {
         ZStack {
             FormaCameraSurface(controller: controller)
                 .ignoresSafeArea().accessibilityHidden(true)
-            if controller.status.isLive {
-                LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .top, endPoint: .center)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            } else {
+            if !controller.status.isLive {
                 FormaStyle.ink.ignoresSafeArea()
             }
             GeometryReader { proxy in
                 VStack(spacing: 8) {
                     HStack {
                         if !typeSize.isAccessibilitySize {
-                            if case .live = controller.status {
-                                ViewThatFits(in: .horizontal) {
-                                    HStack {
-                                        FormaWordmark().allowsHitTesting(false)
-                                        trackingPicker
-                                    }.fixedSize()
-                                    trackingPicker
-                                }
-                            } else {
-                                FormaWordmark().allowsHitTesting(false)
-                            }
+                            FormaWordmark()
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 2)
+                                .background(FormaStyle.ink.opacity(0.94), in: Capsule())
+                                .allowsHitTesting(false)
                         }
                         Spacer()
                         action("Close") { controller.close(close) }
@@ -389,22 +347,6 @@ struct FormaViewer: View {
         .onDisappear { controller.setActive(false) }
     }
 
-    private var trackingPicker: some View {
-        Picker("Photo tracking", selection: Binding(get: { controller.mode }, set: controller.selectMode)) {
-            ForEach(FormaPhotoMode.allCases, id: \.self) { mode in
-                Text(mode.rawValue).tag(mode)
-            }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .tint(FormaStyle.paper)
-        .frame(minHeight: 44)
-        .padding(.horizontal, 8)
-        .background(FormaStyle.ink.opacity(0.94), in: Capsule())
-        .accessibilityHint(controller.mode.guidance)
-        .accessibilityIdentifier("forma.camera.mode")
-    }
-
     private var panel: some View {
         VStack(spacing: 10) {
             message
@@ -423,19 +365,13 @@ struct FormaViewer: View {
         case .starting, .closing:
             ProgressView().tint(FormaStyle.paper)
         case .live(let product):
-            if typeSize.isAccessibilitySize { trackingPicker }
             if let product {
-                if controller.mode == .screenLock && product.markerCount == 2 {
-                    hint(product.canHideCodes
-                         ? "Screen lock ready. Choose No codes on Phone 1."
-                         : "Keep both codes visible. Hold steady and reduce glare.")
-                }
                 if !FormaTableSession.isSupported {
                     hint("Tabletop tracking isn’t available on this device.")
                 }
                 controls(product)
             } else {
-                hint(controller.mode.guidance)
+                hint("Frame both black squares on Phone 1. Move closer if needed.")
                     .accessibilityIdentifier("forma.camera.tracking")
             }
         case .table(let guidance):
@@ -489,15 +425,9 @@ struct FormaViewer: View {
         return layout {
             HStack(spacing: 8) {
                 Circle().fill(FormaStyle.red).frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(product.name).font(.headline)
-                    if controller.tableProduct == nil {
-                        Text(product.source).font(.caption.weight(.medium))
-                    }
-                }
+                Text(product.name).font(.headline)
             }
             .padding(.horizontal, 14).padding(.vertical, 6)
-            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("forma.camera.tracking")
             .allowsHitTesting(false)
             if controller.tableProduct != nil {

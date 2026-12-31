@@ -148,23 +148,8 @@ struct FormaChooser: View {
 }
 
 struct FormaCatalogView: View {
-    private enum Codes: String, CaseIterable {
-        case both = "Two codes"
-        case single = "One code"
-        case hidden = "No codes"
-
-        var guidance: String {
-            switch self {
-            case .both: return "Frame both codes on Phone 2. Wait for “Screen lock ready” there before choosing No codes."
-            case .single: return "Choose One code on Phone 2 and frame the top-left code."
-            case .hidden: return "Keep the photo in view. If Screen lock loses the model, show both codes again."
-            }
-        }
-    }
-
     let close: () -> Void
     @State private var selected: FormaProduct?
-    @State private var codes = Codes.both
     @Environment(\.dynamicTypeSize) private var typeSize
     private let products = FormaCatalog.shared.products
 
@@ -224,7 +209,6 @@ struct FormaCatalogView: View {
                                         .accessibilityAddTraits(.isHeader)
                                     Text(product.type).foregroundStyle(FormaStyle.muted)
                                     Button {
-                                        codes = .both
                                         selected = product
                                     } label: {
                                         HStack(spacing: 8) {
@@ -265,28 +249,12 @@ struct FormaCatalogView: View {
             if !wide { header }
             ProductPhoto(product: product)
                 .frame(width: side, height: side)
-                .overlay {
-                    if codes != .hidden {
-                        Markers(product: product, showBottomRight: codes == .both)
-                    }
-                }
+                .overlay { Markers(product: product) }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(product.name) photo, \(codes.rawValue)")
+                .accessibilityLabel("\(product.name) photo with two tracking markers")
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if wide { header }
-                    Picker("Tracking codes", selection: $codes) {
-                        ForEach(Codes.allCases, id: \.self) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .tint(FormaStyle.ink)
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 8)
-                    .background(FormaStyle.linen, in: Capsule())
-                    .accessibilityIdentifier("forma.board.codes")
                     VStack(alignment: .leading, spacing: 4) {
                         Text(product.name).font(.largeTitle.bold()).tracking(-1.3)
                             .accessibilityAddTraits(.isHeader)
@@ -297,12 +265,11 @@ struct FormaCatalogView: View {
                         }
                     }
                     choices
-                    Text("\(codes.guidance) Lay this phone flat. Turn up the brightness and avoid glare.")
+                    Text("Lay this phone flat. Turn up the brightness and avoid glare. Frame both squares on Phone 2.")
                         .font(.subheadline).foregroundStyle(FormaStyle.muted)
                 }
                 .padding(.bottom, 8)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: wide ? 1120 : 620)
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -316,7 +283,6 @@ struct FormaCatalogView: View {
             ForEach(products, id: \.id) { product in
                 let current = product.id == selected?.id
                 Button {
-                    if !current { codes = .both }
                     selected = product
                 } label: {
                     VStack(spacing: 8) {
@@ -344,13 +310,11 @@ struct FormaCatalogView: View {
 
 private struct Markers: View {
     let product: FormaProduct
-    let showBottomRight: Bool
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         Canvas { context, size in
-            let markers = showBottomRight ? [product.topLeft, product.bottomRight] : [product.topLeft]
-            for marker in markers {
+            for marker in [product.topLeft, product.bottomRight] {
                 // Round shared edges, never individual widths, so adjacent cells meet.
                 func edge(_ index: Int32) -> CGFloat {
                     let fraction = marker.origin + Double(index) * marker.cellSize
