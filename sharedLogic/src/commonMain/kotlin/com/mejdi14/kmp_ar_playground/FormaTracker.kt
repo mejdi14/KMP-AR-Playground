@@ -2,6 +2,9 @@ package com.mejdi14.kmp_ar_playground
 
 private const val HOLD_MILLIS = 240L
 private const val PARTIAL_MILLIS = 450L
+private const val HANDHELD_PARTIAL_MILLIS = 900L
+private const val HANDHELD_HOLD_MILLIS = 260L
+private const val HANDHELD_EXPIRY_MILLIS = 420L
 
 /**
  * Snapshot for a renderer. Treat both column-major matrices as read-only.
@@ -20,29 +23,47 @@ class FormaPose internal constructor(
     val timestampMillis: Long,
     val markerCount: Int,
     internal val transform: FormaTransform,
+    private val handheld: Boolean = false,
 ) {
     val boardToCamera: FloatArray = transform.matrix(lift = 0.0, scale = 1.0)
     val modelToCamera: FloatArray = transform.matrix(lift = 0.085, scale = 0.64)
 
     /** Check every draw, even when frames stop. Use the same monotonic clock as track. */
-    fun isFresh(nowMillis: Long): Boolean =
-        nowMillis >= timestampMillis && nowMillis - timestampMillis <= HOLD_MILLIS
+    fun isFresh(nowMillis: Long): Boolean = visibility(nowMillis) > 0f
+
+    /** Opacity for both model and shadow, measured from the last accepted observation. */
+    fun visibility(nowMillis: Long): Float {
+        if (nowMillis < timestampMillis) return 0f
+        val age = nowMillis - timestampMillis
+        if (!handheld) return if (age <= HOLD_MILLIS) 1f else 0f
+        return when {
+            age <= HANDHELD_HOLD_MILLIS -> 1f
+            age >= HANDHELD_EXPIRY_MILLIS -> 0f
+            else -> (HANDHELD_EXPIRY_MILLIS - age).toFloat() /
+                (HANDHELD_EXPIRY_MILLIS - HANDHELD_HOLD_MILLIS)
+        }
+    }
 }
+
+/** Opt in to bounded one-marker tilt correction and a short fade through tracking gaps. */
+fun handheldFormaTracker(): FormaTracker = FormaTracker(handheld = true)
 
 /**
  * Confine each tracker and reset() to a single serial camera worker. Drop
  * queued frames if the worker is busy. Only pass the resulting snapshot to
  * the renderer. Reset when pausing, replacing the camera or changing clocks.
  */
-class FormaTracker {
+class FormaTracker internal constructor(private val handheld: Boolean) {
+    constructor() : this(handheld = false)
+
     private val detector = FormaDetector()
     private var lastFrame = -1L
-    private var lastPair = -1L
+    private var lastPair: FormaPose? = null
     private var locked: FormaPose? = null
 
     fun reset() {
         lastFrame = -1L
-        lastPair = -1L
+        lastPair = null
         locked = null
     }
 
@@ -77,12 +98,14 @@ class FormaTracker {
         lastFrame = timestampMillis
         if (!camera.valid) {
             locked = null
+            lastPair = null
             return null
         }
         locked = locked?.takeIf {
             it.isFresh(timestampMillis) && it.camera.rotationDegrees == camera.rotationDegrees &&
                 it.camera.width == camera.width && it.camera.height == camera.height
         }
+        if (locked == null) lastPair = null
         val markers = detector.detect(
             camera.width, camera.height, rowStride, pixelStride, offset, byteCount, read,
         )
@@ -101,16 +124,21 @@ class FormaTracker {
         val pair = previous?.product?.takeIf(::paired) ?: FormaCatalog.products.firstOrNull(::paired)
         val product = pair ?: previous?.product ?: return null
         if (pair == null) {
-            if (now - lastPair > PARTIAL_MILLIS) return previous
+            val anchor = lastPair ?: return previous
+            val limit = if (handheld) HANDHELD_PARTIAL_MILLIS else PARTIAL_MILLIS
+            if (anchor.product !== product || now - anchor.timestampMillis > limit) return previous
             if (product.topLeft !in markers && product.bottomRight !in markers) return previous
         }
 
         val continuing = previous?.takeIf { it.product === product }
-        val measured = estimateFormaTransform(camera, product, markers, continuing?.transform?.basis)
-            ?: return previous
+        val measured = estimateFormaTransform(
+            camera, product, markers, continuing?.transform,
+            pairedAnchor = if (handheld && pair == null) lastPair?.transform else null,
+        ) ?: return previous
         val pose = continuing?.let { it.transform.smooth(measured, now - it.timestampMillis) } ?: measured
-        if (pair != null) lastPair = now
-        locked = FormaPose(product, camera, now, if (pair == null) 1 else 2, pose)
-        return locked
+        val snapshot = FormaPose(product, camera, now, if (pair == null) 1 else 2, pose, handheld)
+        if (pair != null) lastPair = snapshot
+        locked = snapshot
+        return snapshot
     }
 }

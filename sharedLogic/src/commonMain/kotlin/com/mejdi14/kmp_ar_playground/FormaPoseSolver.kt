@@ -121,8 +121,7 @@ private fun initialPose(points: List<FormaPoseCorner>): FormaTransform? {
     return FormaTransform(origin, FormaBasis(right, up, right.cross(up)))
 }
 
-// With one marker the tilt estimate would be unstable. Keep the last paired
-// orientation and solve (tx + u*tz, ty + v*tz) directly for translation.
+// For a given orientation solve (tx + u*tz, ty + v*tz) directly for translation.
 private fun translationOnly(points: List<FormaPoseCorner>, basis: FormaBasis): FormaTransform? {
     val fit = Equations(3)
     for (p in points) {
@@ -134,12 +133,21 @@ private fun translationOnly(points: List<FormaPoseCorner>, basis: FormaBasis): F
     return FormaTransform(FormaVector(t[0], t[1], t[2]), basis)
 }
 
-/** A complete pair fits a rigid pose. Only an existing lock can supply [fixedBasis]. */
+// Bound depth and projected center motion separately. Express the latter in
+// photo widths at the candidate depth so moving along a viewing ray is free.
+private fun FormaVector.near(reference: FormaVector, depthFactor: Double, maxShift: Double): Boolean {
+    val ratio = z / reference.z
+    return ratio in (1.0 / depthFactor)..depthFactor &&
+        hypot(x - reference.x * ratio, y - reference.y * ratio) <= maxShift
+}
+
+/** A complete pair fits a rigid pose. Only a handheld partial supplies [pairedAnchor]. */
 internal fun estimateFormaTransform(
     camera: FormaCamera,
     product: FormaProduct,
     detections: Map<FormaMarker, Array<FormaPoint>>,
-    fixedBasis: FormaBasis?,
+    previous: FormaTransform?,
+    pairedAnchor: FormaTransform? = null,
 ): FormaTransform? {
     val points = ArrayList<FormaPoseCorner>(8)
     var perimeter = 0.0
@@ -161,7 +169,7 @@ internal fun estimateFormaTransform(
     }
     val pose = when {
         points.size == 8 -> initialPose(points)
-        points.size == 4 && fixedBasis != null -> translationOnly(points, fixedBasis)
+        points.size == 4 && previous != null -> translationOnly(points, pairedAnchor?.basis ?: previous.basis)
         else -> null
     } ?: return null
 
@@ -169,10 +177,15 @@ internal fun estimateFormaTransform(
     // a couple of detector pixels for blur or approximate intrinsics.
     val sampleScale = max(1.0, max(camera.width, camera.height).toDouble() / FORMA_SAMPLE_EDGE)
     val meanEdge = perimeter / points.size
-    val tolerance = max(2.0 * sampleScale, min(0.008 * min(camera.fx, camera.fy), 0.07 * meanEdge))
+    val pixelTolerance = max(2.0 * sampleScale, min(0.008 * min(camera.fx, camera.fy), 0.07 * meanEdge))
+    val tolerance = if (pairedAnchor != null) min(pixelTolerance, 0.08 * meanEdge) else pixelTolerance
     var origin = pose.origin
     var basis = pose.basis
-    val iterations = if (points.size == 8) 6 else 0
+    val iterations = when {
+        points.size == 8 -> 6
+        pairedAnchor != null -> 1
+        else -> 0
+    }
     for (step in 0..iterations) {
         val fit = Equations(6)
         var error = 0.0
@@ -204,11 +217,34 @@ internal fun estimateFormaTransform(
                 !error.isFinite() || error > points.size * tolerance * tolerance ||
                 worst > 5 * tolerance * tolerance
             ) return null
+            if (pairedAnchor != null) {
+                // Check even the hidden half of the board stays in front of the camera.
+                val halfDepth = 0.5 * (abs(basis.right.z) + abs(basis.front.z))
+                if (-origin.z - halfDepth < 0.1 || previous == null ||
+                    !origin.near(previous.origin, depthFactor = 1.25, maxShift = 0.35) ||
+                    !origin.near(pairedAnchor.origin, depthFactor = 1.4, maxShift = 0.8)
+                ) return null
+            }
             return FormaTransform(origin, basis)
         }
+        if (pairedAnchor != null) {
+            // Take just one damped rotation step from the last pair on every
+            // frame. Weight the angular prior in pixels per radian so it scales
+            // with the observed marker. Weakly observed tilt stays near the pair.
+            val weight = 0.35 * meanEdge
+            fit.add(0.0, 0.0, 0.0, weight, 0.0, 0.0, 0.0)
+            fit.add(0.0, 0.0, 0.0, 0.0, weight, 0.0, 0.0)
+            fit.add(0.0, 0.0, 0.0, 0.0, 0.0, weight, 0.0)
+        }
         val delta = fit.solve() ?: return null
-        origin += FormaVector(delta[0], delta[1], delta[2])
-        basis = basis.rotate(FormaVector(delta[3], delta[4], delta[5]))
+        val turn = FormaVector(delta[3], delta[4], delta[5])
+        if (pairedAnchor != null && turn.length() > 0.25) return null
+        basis = basis.rotate(turn)
+        origin = if (pairedAnchor != null) {
+            translationOnly(points, basis)?.origin ?: return null
+        } else {
+            origin + FormaVector(delta[0], delta[1], delta[2])
+        }
     }
     return null
 }
