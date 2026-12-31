@@ -73,17 +73,17 @@ void main() {
     finish = glowMetal;
 }"""
 
-    const val MODEL_FRAGMENT = """#version 300 es
-precision highp float;
-in vec3 n;
-in vec3 toEye;
-in vec4 base;
-in vec4 finish;
-out vec4 color;
+    const val LIGHTING = """
 const float PI = 3.14159265;
 
 vec3 linearize(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 displayColor(vec3 lit) {
+    // Roll off bright lacquer reflections while retaining saturated midtones.
+    lit = min(lit, vec3(0.76)) + 0.24 * (1.0 - exp(-max(lit - 0.76, 0.0) / 0.24));
+    return mix(lit * 12.92, 1.055 * pow(lit, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), lit));
 }
 
 vec3 illuminate(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, float metal) {
@@ -101,7 +101,16 @@ vec3 illuminate(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, float metal) {
     float vis = 0.25 / (mix(nl, 1.0, k) * mix(nv, 1.0, k));
     return nl * ((1.0 - F) * (1.0 - metal) * albedo / PI + F * D * vis);
 }
+"""
 
+    const val MODEL_FRAGMENT = """#version 300 es
+precision highp float;
+in vec3 n;
+in vec3 toEye;
+in vec4 base;
+in vec4 finish;
+out vec4 color;
+$LIGHTING
 void main() {
     vec3 N = normalize(n);
     vec3 V = normalize(toEye);
@@ -113,9 +122,6 @@ void main() {
     lit += vec3(2.45, 2.20, 1.95) * illuminate(N, V, normalize(vec3(3.6, 4.5, 1.8)), c, r, m);
     lit += vec3(1.65, 1.38, 1.18) * illuminate(N, V, normalize(vec3(-2, 2, -3)), c, r, m);
     lit += finish.rgb;
-    // Roll off bright lacquer reflections while retaining saturated midtones.
-    lit = min(lit, vec3(0.76)) + 0.24 * (1.0 - exp(-max(lit - 0.76, 0.0) / 0.24));
-    color = vec4(mix(lit * 12.92, 1.055 * pow(lit, vec3(1.0 / 2.4)) - 0.055,
-                     step(vec3(0.0031308), lit)), 1.0);
+    color = vec4(displayColor(lit), 1.0);
 }"""
 }
