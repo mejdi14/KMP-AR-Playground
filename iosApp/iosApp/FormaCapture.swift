@@ -3,6 +3,20 @@ import Metal
 import SharedLogic
 import os
 
+enum FormaPhotoMode: String, CaseIterable, Sendable {
+    case twoCodes = "Two codes"
+    case oneCode = "One code"
+    case screenLock = "Screen lock"
+
+    var trackingMode: FormaTrackingMode {
+        switch self {
+        case .twoCodes: return .twoCodes
+        case .oneCode: return .oneCode
+        case .screenLock: return .screenLock
+        }
+    }
+}
+
 /// A fresh capture and tracker per activation. Session changes are serialized even
 /// across quick retries. Only the serial sample delegate touches the tracker.
 final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -19,7 +33,16 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         }
     }
 
+    // A distinct selection even when the user switches away and back between samples.
+    private final class Selection: Sendable {
+        let mode: FormaPhotoMode
+        let since = FormaCapture.now
+
+        init(_ mode: FormaPhotoMode) { self.mode = mode }
+    }
+
     private struct Mailbox {
+        var selection: Selection
         var rotation: Int32 = 90
         var latest: FormaFrame?
         var stopped = false
@@ -29,15 +52,27 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     private let samples = DispatchQueue(label: "forma.frames", qos: .userInitiated)
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
-    private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
+    private let mailbox: OSAllocatedUnfairLock<Mailbox>
     private var observers: [NSObjectProtocol] = []
     private var fieldOfView = 0.0
-    private lazy var tracker = FormaTrackerKt.handheldFormaTracker()
+    private var tracking: (selection: Selection, tracker: FormaTracker)?
     private var lastTimestamp: Int64 = -1
     private var lastRotation: Int32?
 
     static var now: Int64 {
         CMClockGetTime(CMClockGetHostTimeClock()).convertScale(1000, method: .roundTowardZero).value
+    }
+
+    init(mode: FormaPhotoMode) {
+        mailbox = OSAllocatedUnfairLock(initialState: Mailbox(selection: Selection(mode)))
+        super.init()
+    }
+
+    func select(_ mode: FormaPhotoMode) {
+        mailbox.withLock {
+            $0.selection = Selection(mode)
+            $0.latest = nil
+        }
     }
 
     func latest(rotation: Int32) -> FormaFrame? {
@@ -87,7 +122,7 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
             observers.removeAll()
             output.setSampleBufferDelegate(nil, queue: nil)
             session.stopRunning()
-            samples.async { [self] in tracker.reset() }
+            samples.async { [self] in tracking = nil }
         }
     }
 
@@ -128,7 +163,7 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        guard let rotation = mailbox.withLock({ $0.stopped ? nil : $0.rotation }),
+        guard let (rotation, selection) = mailbox.withLock({ $0.stopped ? nil : ($0.rotation, $0.selection) }),
               let image = sample.imageBuffer,
               CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
               CVPixelBufferGetPlaneCount(image) == 2,
@@ -136,7 +171,13 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         let time = CMSyncConvertTime(sample.presentationTimeStamp, from: clock, to: CMClockGetHostTimeClock())
         guard time.isNumeric else { return }
         let timestamp = time.convertScale(1000, method: .roundTowardZero).value
-        guard timestamp > lastTimestamp else { return }
+        // A queued exposure may predate the change even if its delegate runs afterwards.
+        guard timestamp > selection.since, timestamp > lastTimestamp else { return }
+        if tracking?.selection !== selection {
+            let tracker = FormaTrackerKt.formaTracker(mode: selection.mode.trackingMode, handheld: true)
+            tracking = (selection, tracker)
+        }
+        guard let tracker = tracking?.tracker else { return }
         if lastRotation != rotation {
             tracker.reset()
             lastRotation = rotation
@@ -144,15 +185,16 @@ final class FormaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         lastTimestamp = timestamp
         let camera = calibration(sample, width: Int32(CVPixelBufferGetWidthOfPlane(image, 0)),
                                  height: Int32(CVPixelBufferGetHeightOfPlane(image, 0)), rotation: rotation)
-        let pose = track(image, camera: camera, timestamp: timestamp)
+        let pose = track(image, tracker: tracker, camera: camera, timestamp: timestamp)
         // Core Video retains this read-only sample until the last GPU reference is released.
         mailbox.withLockUnchecked { state in
-            guard !state.stopped, state.rotation == rotation else { return }
+            guard !state.stopped, state.selection === selection, state.rotation == rotation else { return }
             state.latest = FormaFrame(image: image, timestamp: timestamp, rotation: rotation, pose: pose)
         }
     }
 
-    private func track(_ image: CVPixelBuffer, camera: FormaCamera, timestamp: Int64) -> FormaPose? {
+    private func track(_ image: CVPixelBuffer, tracker: FormaTracker, camera: FormaCamera,
+                       timestamp: Int64) -> FormaPose? {
         guard CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
         guard let plane = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return nil }
