@@ -42,7 +42,8 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
     var requested by rememberSaveable { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var settingsUnavailable by remember { mutableStateOf(false) }
-    var product by remember { mutableStateOf<FormaProduct?>(null) }
+    var mode by rememberSaveable { mutableStateOf(FormaTrackingMode.TWO_CODES) }
+    var tracked by remember { mutableStateOf<FormaPose?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
         failure = null
@@ -71,15 +72,16 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
                 factory = { context ->
                     FormaCameraView(
                         context, activity.lifecycle,
-                        onProduct = { product = it },
+                        onTracking = { sourceMode, pose -> if (sourceMode == mode) tracked = pose },
                         onFailure = {
                             granted = permitted()
                             failure = it
-                            product = null
+                            tracked = null
                         },
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
+                update = { it.setTrackingMode(mode) },
             )
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -123,16 +125,48 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
                     Modifier.weight(1f).fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Box(
-                        Modifier.widthIn(max = 352.dp).background(Ink.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
-                            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
+                    Column(
+                        Modifier.widthIn(max = 396.dp).fillMaxWidth()
+                            .background(Ink.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
+                            .verticalScroll(rememberScrollState()).padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Announcement(product?.name ?: "Frame both black squares on Phone 1. Move closer if needed.")
+                        Announcement(trackingMessage(mode, tracked))
+                        FormaOptions(FormaTrackingMode.entries, mode, ::modeLabel, { next ->
+                            if (next != mode) {
+                                tracked = null
+                                mode = next
+                            }
+                        }, dark = true)
                     }
                 }
             }
         }
     }
+}
+
+private fun modeLabel(mode: FormaTrackingMode) = when (mode) {
+    FormaTrackingMode.TWO_CODES -> "Two codes"
+    FormaTrackingMode.ONE_CODE -> "One code"
+    FormaTrackingMode.SCREEN_LOCK -> "Screen lock"
+}
+
+private fun trackingMessage(mode: FormaTrackingMode, pose: FormaPose?): String {
+    if (pose == null) return when (mode) {
+        FormaTrackingMode.TWO_CODES -> "Frame both black codes on Phone 1."
+        FormaTrackingMode.ONE_CODE -> "Frame either black code on Phone 1."
+        FormaTrackingMode.SCREEN_LOCK -> "Frame both codes once, then keep the photo in view."
+    }
+    val source = when (pose.markerCount) {
+        0 -> "Photo details"
+        1 -> "One code"
+        else -> "Two codes"
+    }
+    val status = "${pose.product.name} · $source"
+    return if (mode == FormaTrackingMode.SCREEN_LOCK && pose.markerCount == 2) {
+        "$status. You can now hide the codes on Phone 1."
+    } else status
 }
 
 @Composable

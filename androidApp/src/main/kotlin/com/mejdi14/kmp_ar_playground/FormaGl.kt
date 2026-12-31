@@ -78,8 +78,8 @@ internal class FormaGl(assets: AssetManager) {
         display = frame.displayDegrees
     }
 
-    fun draw(capture: FormaCapture, width: Int, height: Int): FormaProduct? {
-        capture.consume(::upload)
+    fun draw(capture: FormaCapture, selection: FormaCapture.Selection, width: Int, height: Int): FormaPose? {
+        capture.consume(selection, ::upload)
         val lens = camera?.takeIf { display == capture.displayDegrees } ?: return null
         val rotated = lens.rotationDegrees % 180 != 0
         val w = if (rotated) lens.height else lens.width
@@ -109,7 +109,7 @@ internal class FormaGl(assets: AssetManager) {
         meshes.getValue(tracked.product.id).draw()
         glDisable(GL_CULL_FACE)
         glDisable(GL_DEPTH_TEST)
-        return tracked.product
+        return tracked
     }
 }
 
