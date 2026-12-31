@@ -139,7 +139,7 @@ private fun ProductAction(product: FormaProduct, onSelect: (FormaProduct) -> Uni
 }
 
 internal enum class BoardCodes(val label: String, val guidance: String) {
-    Both("Two codes", "Lay this phone flat. Frame both codes on Phone 2 to start tracking."),
+    Both("Two codes", "Frame both codes on Phone 2. Wait for “Screen lock ready” there before choosing No codes."),
     Single("One code", "Choose One code on Phone 2 and frame the top-left code."),
     None("No codes", "Use Screen lock on Phone 2. If tracking stops, show both codes again."),
 }

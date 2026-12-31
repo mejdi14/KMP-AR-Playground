@@ -155,7 +155,7 @@ struct FormaCatalogView: View {
 
         var guidance: String {
             switch self {
-            case .both: return "Frame both codes on Phone 2. For Screen lock, wait for the model before hiding the codes."
+            case .both: return "Frame both codes on Phone 2. Wait for “Screen lock ready” there before choosing No codes."
             case .single: return "Choose One code on Phone 2 and frame the top-left code."
             case .hidden: return "Keep the photo in view. If Screen lock loses the model, show both codes again."
             }

@@ -59,6 +59,7 @@ internal class FormaCapture(
         val image: Image,
         val camera: FormaCamera,
         val displayDegrees: Int,
+        val timestampMillis: Long,
         val pose: FormaPose?,
         val selection: Selection,
     )
@@ -195,7 +196,7 @@ internal class FormaCapture(
             synchronized(this) {
                 if (closed || current !== selection) return
                 pending?.image?.close()
-                pending = Frame(image, camera, display, pose, current)
+                pending = Frame(image, camera, display, time, pose, current)
                 retained = true
             }
             requestDraw()

@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
 
+internal data class FormaTracking(val product: FormaProduct, val markerCount: Int, val canHideCodes: Boolean)
+
 /** All names belong to one non-preserved EGL context and die together on pause or context loss. */
 internal class FormaGl(assets: AssetManager) {
     private val preview = program(FormaShaders.PREVIEW_VERTEX, FormaShaders.PREVIEW_FRAGMENT)
@@ -28,6 +30,7 @@ internal class FormaGl(assets: AssetManager) {
     private val meshes = FormaCatalog.products.associate { it.id to ProductMesh(assets, it.id) }
     private var camera: FormaCamera? = null
     private var display = -1
+    private var frameMillis = -1L
     private var pose: FormaPose? = null
 
     init {
@@ -75,10 +78,11 @@ internal class FormaGl(assets: AssetManager) {
         imageHeight = image.height
         camera = frame.camera
         pose = frame.pose
+        frameMillis = frame.timestampMillis
         display = frame.displayDegrees
     }
 
-    fun draw(capture: FormaCapture, selection: FormaCapture.Selection, width: Int, height: Int): FormaPose? {
+    fun draw(capture: FormaCapture, selection: FormaCapture.Selection, width: Int, height: Int): FormaTracking? {
         capture.consume(selection, ::upload)
         val lens = camera?.takeIf { display == capture.displayDegrees } ?: return null
         val rotated = lens.rotationDegrees % 180 != 0
@@ -90,7 +94,8 @@ internal class FormaGl(assets: AssetManager) {
         glUniform1i(turns, lens.rotationDegrees / 90)
         glDrawArrays(GL_TRIANGLES, 0, 3)
 
-        val tracked = pose?.takeIf { it.isFresh(SystemClock.elapsedRealtime()) } ?: return null
+        val now = SystemClock.elapsedRealtime()
+        val tracked = pose?.takeIf { it.isFresh(now) } ?: return null
         val p = tracked.camera.projection(width, height, zeroToOneDepth = false) ?: return null
         Matrix.multiplyMM(boardClip, 0, p, 0, tracked.boardToCamera, 0)
         glUseProgram(shadow)
@@ -109,7 +114,7 @@ internal class FormaGl(assets: AssetManager) {
         meshes.getValue(tracked.product.id).draw()
         glDisable(GL_CULL_FACE)
         glDisable(GL_DEPTH_TEST)
-        return tracked
+        return FormaTracking(tracked.product, tracked.markerCount, tracked.canHideCodes(frameMillis, now))
     }
 }
 

@@ -39,12 +39,17 @@ class FormaPose internal constructor(
     val markerCount: Int,
     internal val transform: FormaTransform,
     private val handheld: Boolean = false,
+    private val photoVerified: Boolean = false,
 ) {
     val boardToCamera: FloatArray = transform.matrix(lift = 0.0, scale = 1.0)
     val modelToCamera: FloatArray = transform.matrix(lift = 0.085, scale = 0.64)
 
     /** Check every draw, even when frames stop. Use the same monotonic clock as track. */
     fun isFresh(nowMillis: Long): Boolean = visibility(nowMillis) > 0f
+
+    /** A held pose can still render, but only a current, verified pair can invite hiding the codes. */
+    fun canHideCodes(frameMillis: Long, nowMillis: Long): Boolean =
+        photoVerified && timestampMillis == frameMillis && nowMillis - timestampMillis in 0L..HOLD_MILLIS
 
     /** Opacity for both model and shadow, measured from the last accepted observation. */
     fun visibility(nowMillis: Long): Float {
@@ -181,8 +186,8 @@ class FormaTracker internal constructor(
             allowSingle = mode == FormaTrackingMode.ONE_CODE,
         ) ?: return previous
         // Rectify the current image with the raw measurement, before display smoothing.
-        photo?.anchor(camera, detector, product, measured)
-        return accept(product, camera, now, if (pair == null) 1 else 2, measured)
+        val verified = photo?.anchor(camera, detector, product, measured, now) == true
+        return accept(product, camera, now, if (pair == null) 1 else 2, measured, verified)
     }
 
     private fun accept(
@@ -191,10 +196,11 @@ class FormaTracker internal constructor(
         now: Long,
         count: Int,
         measured: FormaTransform,
+        photoVerified: Boolean = false,
     ): FormaPose {
         val previous = locked?.takeIf { it.product === product }
         val pose = previous?.let { it.transform.smooth(measured, now - it.timestampMillis) } ?: measured
-        val snapshot = FormaPose(product, camera, now, count, pose, handheld)
+        val snapshot = FormaPose(product, camera, now, count, pose, handheld, photoVerified)
         if (count == 2) lastPair = snapshot
         locked = snapshot
         return snapshot

@@ -11,6 +11,7 @@ private const val SEARCH = 12
 private const val WINDOW = SEARCH * 2 + 1
 private const val MAX_POINTS = 32
 private const val MIN_POINTS = 5
+private const val PROBE_MILLIS = 200L
 private const val SAMPLES = (RADIUS + 1) * (RADIUS + 1)
 
 private fun board(pixel: Double) = (pixel + 0.5) / SIDE - 0.5
@@ -26,25 +27,56 @@ internal class FormaPhotoTracker {
     private val scores = DoubleArray(WINDOW * WINDOW)
     private val patches = ArrayList<Patch>(MAX_POINTS)
     private var prediction: FormaTransform? = null
+    private var referenceProduct: FormaProduct? = null
+    private var lastProbe = 0L
+    private var verified = false
     private var markerEnd = 0
     private var markerStart = 0
 
     fun clear() {
         prediction = null
+        referenceProduct = null
+        verified = false
         patches.clear()
     }
 
-    fun anchor(camera: FormaCamera, detector: FormaDetector, product: FormaProduct, pose: FormaTransform) {
+    /** A pair always wins for rendering. Use a later frame to verify the masked reference independently. */
+    fun anchor(
+        camera: FormaCamera,
+        detector: FormaDetector,
+        product: FormaProduct,
+        pose: FormaTransform,
+        now: Long,
+    ): Boolean {
+        if (referenceProduct === product) {
+            prediction = pose
+            if (now - lastProbe < PROBE_MILLIS) {
+                // Between full searches, revoke the cue if the details disappear.
+                if (verified) {
+                    rectify(camera, detector, pose, current)
+                    verified = agreesWithReference()
+                }
+                return verified
+            }
+            if (follow(camera, detector) != null) {
+                prediction = pose
+                lastProbe = now
+                verified = true
+                return true
+            }
+        }
+        // A new product or failed probe needs a new reference and a separate confirming frame.
         clear()
+        referenceProduct = product
+        lastProbe = now
         // Mask both quiet zones too, with a small allowance for reprojection error.
         markerEnd = ((product.topLeft.origin + product.topLeft.side) * SIDE).toInt() + 2
         markerStart = (product.bottomRight.origin * SIDE).toInt() - 2
         rectify(camera, detector, pose, reference)
         prediction = pose
+        return false
     }
 
-    // Defer feature selection until the pair disappears. Repeated pair
-    // sightings only cost one fixed-size resampling pass.
     private fun selectPatches() {
         // One strong two-dimensional detail per tile, then suppress neighbors
         // across tile boundaries. A long straight silhouette alone is ambiguous.
@@ -106,10 +138,13 @@ internal class FormaPhotoTracker {
         // Recheck the fitted pose against the original reference with no
         // search. Reject drift, occlusion and local lookalikes before advancing.
         rectify(camera, detector, measured, current)
-        if (patches.count { it.correlation(current, it.x, it.y) >= 0.78 } * 2 < patches.size) return null
+        if (!agreesWithReference()) return null
         prediction = measured
         return measured
     }
+
+    private fun agreesWithReference() =
+        patches.count { it.correlation(current, it.x, it.y) >= 0.78 } >= max(MIN_POINTS, (patches.size + 1) / 2)
 
     private fun inside(x: Int, y: Int): Boolean =
         x in RADIUS until SIDE - RADIUS && y in RADIUS until SIDE - RADIUS &&

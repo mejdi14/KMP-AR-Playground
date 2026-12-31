@@ -21,7 +21,7 @@ import javax.microedition.khronos.opengles.GL10
 internal class FormaCameraView(
     context: Context,
     private val lifecycle: Lifecycle,
-    private val onTracking: (FormaTrackingMode, FormaPose?) -> Unit,
+    private val onTracking: (FormaTrackingMode, FormaTracking?) -> Unit,
     private val onFailure: (String) -> Unit,
 ) : GLSurfaceView(context), DefaultLifecycleObserver, DisplayManager.DisplayListener {
     private val main = Handler(Looper.getMainLooper())
@@ -143,7 +143,7 @@ internal class FormaCameraView(
     private inner class Scene : Renderer {
         private var graphics: FormaGl? = null
         private var owner: FormaCapture.Selection? = null
-        private var visible: FormaPose? = null
+        private var visible: FormaTracking? = null
         private var w = 0
         private var h = 0
 
@@ -177,7 +177,7 @@ internal class FormaCameraView(
                     glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
                     return
                 }
-                if (visible?.product !== next?.product || visible?.markerCount != next?.markerCount) {
+                if (visible != next) {
                     visible = next
                     main.post {
                         if (capture === run && run.selection === selection) onTracking(selection.mode, next)

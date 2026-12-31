@@ -8,7 +8,7 @@ private extension FormaPhotoMode {
         switch self {
         case .twoCodes: return "Frame both black codes on Phone 1. Move closer if needed."
         case .oneCode: return "Frame either code on Phone 1. One is enough."
-        case .screenLock: return "Frame both codes once. Then keep the photo in view to track its details."
+        case .screenLock: return "Show both codes on Phone 1 and frame the whole photo."
         }
     }
 }
@@ -19,6 +19,7 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
         let id: String
         let name: String
         let markerCount: Int32
+        let canHideCodes: Bool
 
         var source: String {
             switch markerCount {
@@ -277,7 +278,8 @@ private final class FormaViewerController: NSObject, ObservableObject, MTKViewDe
             // Only offer the product actually drawn, even if a newer sample has already arrived.
             let product: Product?
             if let name, let pose = sample.pose {
-                product = Product(id: pose.product.id, name: name, markerCount: pose.markerCount)
+                product = Product(id: pose.product.id, name: name, markerCount: pose.markerCount,
+                                  canHideCodes: pose.canHideCodes(frameMillis: sample.timestamp, nowMillis: now))
             } else {
                 product = nil
             }
@@ -423,6 +425,11 @@ struct FormaViewer: View {
         case .live(let product):
             if typeSize.isAccessibilitySize { trackingPicker }
             if let product {
+                if controller.mode == .screenLock && product.markerCount == 2 {
+                    hint(product.canHideCodes
+                         ? "Screen lock ready. Choose No codes on Phone 1."
+                         : "Keep both codes visible. Hold steady and reduce glare.")
+                }
                 if !FormaTableSession.isSupported {
                     hint("Tabletop tracking isn’t available on this device.")
                 }

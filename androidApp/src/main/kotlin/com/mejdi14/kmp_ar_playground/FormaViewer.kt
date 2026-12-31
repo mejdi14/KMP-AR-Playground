@@ -43,7 +43,7 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
     var failure by remember { mutableStateOf<String?>(null) }
     var settingsUnavailable by remember { mutableStateOf(false) }
     var mode by rememberSaveable { mutableStateOf(FormaTrackingMode.TWO_CODES) }
-    var tracked by remember { mutableStateOf<FormaPose?>(null) }
+    var tracked by remember { mutableStateOf<FormaTracking?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
         failure = null
@@ -152,11 +152,11 @@ private fun modeLabel(mode: FormaTrackingMode) = when (mode) {
     FormaTrackingMode.SCREEN_LOCK -> "Screen lock"
 }
 
-private fun trackingMessage(mode: FormaTrackingMode, pose: FormaPose?): String {
+private fun trackingMessage(mode: FormaTrackingMode, pose: FormaTracking?): String {
     if (pose == null) return when (mode) {
         FormaTrackingMode.TWO_CODES -> "Frame both black codes on Phone 1."
         FormaTrackingMode.ONE_CODE -> "Frame either black code on Phone 1."
-        FormaTrackingMode.SCREEN_LOCK -> "Frame both codes once, then keep the photo in view."
+        FormaTrackingMode.SCREEN_LOCK -> "Show both codes on Phone 1 and frame the whole photo."
     }
     val source = when (pose.markerCount) {
         0 -> "Photo details"
@@ -165,7 +165,11 @@ private fun trackingMessage(mode: FormaTrackingMode, pose: FormaPose?): String {
     }
     val status = "${pose.product.name} · $source"
     return if (mode == FormaTrackingMode.SCREEN_LOCK && pose.markerCount == 2) {
-        "$status. You can now hide the codes on Phone 1."
+        if (pose.canHideCodes) {
+            "$status. Screen lock ready. Choose No codes on Phone 1."
+        } else {
+            "$status. Keep both codes visible. Hold steady and reduce glare."
+        }
     } else status
 }
 
