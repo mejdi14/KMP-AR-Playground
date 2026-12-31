@@ -1,6 +1,7 @@
 import CoreVideo
 import MetalKit
 import SharedLogic
+import UIKit
 
 /// One retained sample. The camera and the model always describe the same exposure.
 struct FormaFrame {
@@ -61,6 +62,11 @@ private extension simd_float4x4 {
         }
         self.init(column(0), column(4), column(8), column(12))
     }
+
+    // Scale around the mesh base, preserving the translation (including any photo lift).
+    func scalingModel(by factor: Float) -> simd_float4x4 {
+        simd_float4x4(columns.0 * factor, columns.1 * factor, columns.2 * factor, columns.3)
+    }
 }
 
 /// Construct off the main thread once per session. Only the display delegate encodes frames.
@@ -71,6 +77,13 @@ final class FormaRenderer {
         let projection: simd_float4x4
         let board: simd_float4x4
         let model: simd_float4x4
+    }
+
+    private struct Placement {
+        let productID: String
+        let productName: String?
+        let transforms: Transforms
+        let shadowScale: Float
     }
 
     private let queue: MTLCommandQueue
@@ -139,24 +152,73 @@ final class FormaRenderer {
         })
     }
 
-    @MainActor
-    func encode(_ frame: FormaFrame, rotation: Int32, visibility: Float,
-                in view: MTKView) throws -> (commands: MTLCommandBuffer, productName: String?)? {
-        guard view.drawableSize.width > 0, view.drawableSize.height > 0,
-              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return nil }
-        guard let commands = queue.makeCommandBuffer(),
-              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.graphics }
-        let name = try drawScene(frame, rotation: rotation, visibility: visibility,
-                                 width: drawable.texture.width, height: drawable.texture.height,
-                                 commands: commands, encoder: encoder)
-        commands.present(drawable)
-        return (commands, name)
+    private static func boundedScale(_ scale: Float) -> Float {
+        scale.isFinite ? min(max(scale, 0.25), 4) : 1
     }
 
-    private func drawScene(_ frame: FormaFrame, rotation: Int32, visibility: Float, width: Int, height: Int,
-                           commands: MTLCommandBuffer, encoder: MTLRenderCommandEncoder) throws -> String? {
+    @MainActor
+    func encode(_ frame: FormaFrame, rotation: Int32, visibility: Float, scale: Float = 1,
+                in view: MTKView) throws -> (commands: MTLCommandBuffer, productName: String?)? {
+        try render(image: frame.image, rotation: rotation, visibility: visibility, in: view) { width, height in
+            guard visibility > 0, frame.rotation == rotation, let pose = frame.pose,
+                  pose.camera.rotationDegrees == rotation,
+                  let projection = pose.camera.projection(viewWidth: width, viewHeight: height,
+                                                          zeroToOneDepth: true) else { return nil }
+            let factor = Self.boundedScale(scale)
+            let transforms = Transforms(projection: simd_float4x4(projection),
+                                        board: simd_float4x4(pose.boardToCamera),
+                                        model: simd_float4x4(pose.modelToCamera).scalingModel(by: factor))
+            return Placement(productID: pose.product.id, productName: pose.product.name,
+                             transforms: transforms, shadowScale: factor)
+        }
+    }
+
+    /// Supply the projection and rigid, meter-based placement for the same oriented camera image.
+    @MainActor
+    func encodeTable(image: CVPixelBuffer, orientation: UIInterfaceOrientation,
+                     projection: simd_float4x4, boardToCamera: simd_float4x4?,
+                     productID: String, scale: Float, in view: MTKView) throws -> MTLCommandBuffer? {
+        let rotation: Int32
+        switch orientation {
+        case .landscapeRight: rotation = 0
+        case .portrait: rotation = 90
+        case .landscapeLeft: rotation = 180
+        case .portraitUpsideDown: rotation = 270
+        default: return nil
+        }
+        return try render(image: image, rotation: rotation, visibility: 1, in: view) { _, _ in
+            guard let boardToCamera else { return nil }
+            // FRM1's longest side is one unit. The original shadows fit a 0.64-unit photo model.
+            let meters = 0.15 * Self.boundedScale(scale)
+            let transforms = Transforms(projection: projection, board: boardToCamera,
+                                        model: boardToCamera.scalingModel(by: meters))
+            return Placement(productID: productID, productName: nil, transforms: transforms,
+                             shadowScale: meters / 0.64)
+        }?.commands
+    }
+
+    @MainActor
+    private func render(image: CVPixelBuffer, rotation: Int32, visibility: Float, in view: MTKView,
+                        placement: (Int32, Int32) -> Placement?) throws
+        -> (commands: MTLCommandBuffer, productName: String?)? {
+        guard view.drawableSize.width > 0, view.drawableSize.height > 0,
+              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return nil }
+        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+              CVPixelBufferGetPlaneCount(image) == 2 else { throw Failure.graphics }
+        guard let commands = queue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.graphics }
+        let width = drawable.texture.width, height = drawable.texture.height
+        let product = placement(Int32(width), Int32(height))
+        try drawScene(image: image, rotation: rotation, visibility: visibility, placement: product,
+                      width: width, height: height, commands: commands, encoder: encoder)
+        commands.present(drawable)
+        return (commands, product?.productName)
+    }
+
+    private func drawScene(image: CVPixelBuffer, rotation: Int32, visibility: Float, placement: Placement?,
+                           width: Int, height: Int, commands: MTLCommandBuffer,
+                           encoder: MTLRenderCommandEncoder) throws {
         defer { encoder.endEncoding() }
-        let image = frame.image
         func plane(_ index: Int, format: MTLPixelFormat) throws -> (CVMetalTexture, MTLTexture) {
             var wrapper: CVMetalTexture?
             let status = CVMetalTextureCacheCreateTextureFromImage(
@@ -174,7 +236,7 @@ final class FormaRenderer {
             withExtendedLifetime((image, luma, chroma)) {}
         }
 
-        // Match FormaCamera.projection's centered aspect fill in drawable pixels.
+        // Both FormaCamera and ARKit project into a centered aspect-fill viewport.
         let w = Float(luma.1.width), h = Float(luma.1.height)
         let oriented = rotation % 180 == 0 ? SIMD2(w, h) : SIMD2(h, w)
         let screen = SIMD2(Float(width), Float(height))
@@ -195,28 +257,20 @@ final class FormaRenderer {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         drawCamera(preview)
-        guard visibility > 0, frame.rotation == rotation, let pose = frame.pose,
-              pose.camera.rotationDegrees == rotation,
-              let projection = pose.camera.projection(viewWidth: Int32(width), viewHeight: Int32(height),
-                                                      zeroToOneDepth: true) else { return nil }
-        try product(pose, projection: projection, encoder: encoder)
+        guard let placement else { return }
+        try product(placement, encoder: encoder)
         if visibility < 1 {
             // Fade the completed scene as a unit so hidden mesh surfaces stay hidden.
             encoder.setDepthStencilState(nil)
             encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: visibility)
             drawCamera(fade)
         }
-        return pose.product.name
     }
 
-    private func product(_ pose: FormaPose, projection: KotlinFloatArray,
-                         encoder: MTLRenderCommandEncoder) throws {
-        guard let mesh = meshes[pose.product.id] else { throw Failure.mesh }
-        // Only the shadow uses the rigid board. FormaPose.modelToCamera includes lift and scale.
-        var transforms = Transforms(projection: simd_float4x4(projection),
-                                    board: simd_float4x4(pose.boardToCamera),
-                                    model: simd_float4x4(pose.modelToCamera))
-        var side: Float = pose.product.id == "cove" ? 0.88 : 0.60
+    private func product(_ placement: Placement, encoder: MTLRenderCommandEncoder) throws {
+        guard let mesh = meshes[placement.productID] else { throw Failure.mesh }
+        var transforms = placement.transforms
+        var side: Float = (placement.productID == "cove" ? 0.88 : 0.60) * placement.shadowScale
         encoder.setRenderPipelineState(shadow)
         encoder.setVertexBytes(&transforms, length: MemoryLayout<Transforms>.stride, index: 1)
         encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 2)
