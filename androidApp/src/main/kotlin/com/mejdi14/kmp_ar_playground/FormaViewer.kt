@@ -42,8 +42,7 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
     var requested by rememberSaveable { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var settingsUnavailable by remember { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf(FormaTrackingMode.TWO_CODES) }
-    var tracked by remember { mutableStateOf<FormaTracking?>(null) }
+    var product by remember { mutableStateOf<FormaProduct?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
         failure = null
@@ -72,16 +71,15 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
                 factory = { context ->
                     FormaCameraView(
                         context, activity.lifecycle,
-                        onTracking = { sourceMode, pose -> if (sourceMode == mode) tracked = pose },
+                        onProduct = { product = it },
                         onFailure = {
                             granted = permitted()
                             failure = it
-                            tracked = null
+                            product = null
                         },
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
-                update = { it.setTrackingMode(mode) },
             )
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -125,52 +123,16 @@ internal fun FormaViewer(activity: ComponentActivity, onBack: () -> Unit) {
                     Modifier.weight(1f).fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Column(
-                        Modifier.widthIn(max = 396.dp).fillMaxWidth()
-                            .background(Ink.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
-                            .verticalScroll(rememberScrollState()).padding(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        Modifier.widthIn(max = 352.dp).background(Ink.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
+                            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
                     ) {
-                        Announcement(trackingMessage(mode, tracked))
-                        FormaOptions(FormaTrackingMode.entries, mode, ::modeLabel, { next ->
-                            if (next != mode) {
-                                tracked = null
-                                mode = next
-                            }
-                        }, dark = true)
+                        Announcement(product?.name ?: "Frame both black squares on Phone 1. Move closer if needed.")
                     }
                 }
             }
         }
     }
-}
-
-private fun modeLabel(mode: FormaTrackingMode) = when (mode) {
-    FormaTrackingMode.TWO_CODES -> "Two codes"
-    FormaTrackingMode.ONE_CODE -> "One code"
-    FormaTrackingMode.SCREEN_LOCK -> "Screen lock"
-}
-
-private fun trackingMessage(mode: FormaTrackingMode, pose: FormaTracking?): String {
-    if (pose == null) return when (mode) {
-        FormaTrackingMode.TWO_CODES -> "Frame both black codes on Phone 1."
-        FormaTrackingMode.ONE_CODE -> "Frame either black code on Phone 1."
-        FormaTrackingMode.SCREEN_LOCK -> "Show both codes on Phone 1 and frame the whole photo."
-    }
-    val source = when (pose.markerCount) {
-        0 -> "Photo details"
-        1 -> "One code"
-        else -> "Two codes"
-    }
-    val status = "${pose.product.name} · $source"
-    return if (mode == FormaTrackingMode.SCREEN_LOCK && pose.markerCount == 2) {
-        if (pose.canHideCodes) {
-            "$status. Screen lock ready. Choose No codes on Phone 1."
-        } else {
-            "$status. Keep both codes visible. Hold steady and reduce glare."
-        }
-    } else status
 }
 
 @Composable

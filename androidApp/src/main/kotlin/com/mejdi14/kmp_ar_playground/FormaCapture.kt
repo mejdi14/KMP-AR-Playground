@@ -28,23 +28,17 @@ private const val CAMERA_ERROR = "Camera unavailable. Close other camera apps an
 /** A single-use owner. The worker serializes session configuration, tracking and shutdown. */
 internal class FormaCapture(
     private val context: Context,
-    initialMode: FormaTrackingMode,
     private val requestDraw: () -> Unit,
     private val onError: (String) -> Unit,
 ) {
-    // Identity distinguishes even a quick switch back to the same mode, across all three threads.
-    class Selection(val mode: FormaTrackingMode, val afterMillis: Long)
-
-    @Volatile var selection = Selection(initialMode, -1L)
-        private set
+    val token = Any()
     private val main = Handler(Looper.getMainLooper())
     private val worker = HandlerThread("Forma capture").apply { start() }
     private val handler = Handler(worker.looper)
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
-    private var active = selection
-    private var tracker = formaTracker(initialMode, handheld = false)
+    private val tracker = FormaTracker()
     private var luma = ByteArray(0)
     private var clockOffset = Long.MAX_VALUE
     private var lastTime = -1L
@@ -55,19 +49,7 @@ internal class FormaCapture(
     @Volatile var lastFrameAt = SystemClock.elapsedRealtime()
         private set
 
-    class Frame(
-        val image: Image,
-        val camera: FormaCamera,
-        val displayDegrees: Int,
-        val timestampMillis: Long,
-        val pose: FormaPose?,
-        val selection: Selection,
-    )
-
-    fun select(mode: FormaTrackingMode) {
-        selection = Selection(mode, SystemClock.elapsedRealtime())
-        requestDraw()
-    }
+    class Frame(val image: Image, val camera: FormaCamera, val displayDegrees: Int, val pose: FormaPose?)
 
     fun start() {
         handler.post {
@@ -85,10 +67,7 @@ internal class FormaCapture(
                 val source = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
                 reader = source
                 source.setOnImageAvailableListener({
-                    guarded {
-                        val current = selection
-                        it.acquireLatestImage()?.let { frame -> track(frame, info, size, current) }
-                    }
+                    guarded { it.acquireLatestImage()?.let { frame -> track(frame, info, size) } }
                 }, handler)
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     return@guarded onError("Allow camera access to scan the product photo.")
@@ -164,24 +143,19 @@ internal class FormaCapture(
         }, handler)
     }
 
-    private fun track(image: Image, info: CameraCharacteristics, size: Size, current: Selection) {
+    private fun track(image: Image, info: CameraCharacteristics, size: Size) {
         var retained = false
         try {
             val now = SystemClock.elapsedRealtime()
-            lastFrameAt = now
             val sensorTime = image.timestamp / 1_000_000L
             // UNKNOWN clocks need a mapping to elapsedRealtime. Use the least observed delivery delay.
             clockOffset = if (info[CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE] ==
                 CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
             ) 0L else minOf(clockOffset, now - sensorTime)
             val time = sensorTime + clockOffset
-            if (time <= lastTime || time <= current.afterMillis || current !== selection) return
+            if (time <= lastTime) return
             lastTime = time
 
-            if (active !== current) {
-                tracker = formaTracker(current.mode, handheld = false)
-                active = current
-            }
             val display = displayDegrees
             val rotation = (checkNotNull(info[CameraCharacteristics.SENSOR_ORIENTATION]) - display + 360) % 360
             val camera = calibration?.takeIf { it.rotationDegrees == rotation } ?: run {
@@ -194,11 +168,12 @@ internal class FormaCapture(
             bytes.get(luma, 0, bytes.remaining())
             val pose = tracker.track(luma, plane.rowStride, plane.pixelStride, 0, camera, time)
             synchronized(this) {
-                if (closed || current !== selection) return
+                if (closed) return
                 pending?.image?.close()
-                pending = Frame(image, camera, display, time, pose, current)
+                pending = Frame(image, camera, display, pose)
                 retained = true
             }
+            lastFrameAt = now
             requestDraw()
         } finally {
             if (!retained) image.close()
@@ -207,13 +182,10 @@ internal class FormaCapture(
 
     /** The reader cannot close while GLES is reading the planes. No Image escapes this callback. */
     @Synchronized
-    fun consume(expected: Selection, upload: (Frame) -> Unit) {
-        if (selection !== expected) return
+    fun consume(upload: (Frame) -> Unit) {
         val frame = pending ?: return
         pending = null
-        frame.image.use {
-            if (!closed && frame.selection === expected && frame.displayDegrees == displayDegrees) upload(frame)
-        }
+        frame.image.use { if (!closed && frame.displayDegrees == displayDegrees) upload(frame) }
     }
 
     fun close() {

@@ -14,10 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,7 +28,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -138,12 +133,6 @@ private fun ProductAction(product: FormaProduct, onSelect: (FormaProduct) -> Uni
     }
 }
 
-internal enum class BoardCodes(val label: String, val guidance: String) {
-    Both("Two codes", "Frame both codes on Phone 2. Wait for “Screen lock ready” there before choosing No codes."),
-    Single("One code", "Choose One code on Phone 2 and frame the top-left code."),
-    None("No codes", "Use Screen lock on Phone 2. If tracking stops, show both codes again."),
-}
-
 @Composable
 private fun ProductBoard(
     photos: StudioPhotos,
@@ -153,10 +142,6 @@ private fun ProductBoard(
     onBack: () -> Unit,
 ) {
     if (photos[product.id] != null) KeepBoardAwake()
-    var codes by rememberSaveable(product.id) { mutableStateOf(BoardCodes.Both) }
-    val details = @Composable {
-        ProductDetails(product, photos, onSelect, codes) { codes = it }
-    }
     // The square stays outside all scroll containers. Only the controls scroll on short windows.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val scroll = rememberScrollState()
@@ -167,10 +152,10 @@ private fun ProductBoard(
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StudioPhoto(product, photos, Modifier.widthIn(max = side).aspectRatio(1f), codes)
+                StudioPhoto(product, photos, Modifier.widthIn(max = side).aspectRatio(1f), marked = true)
                 Column(Modifier.weight(1f).verticalScroll(scroll)) {
                     CollectionHeader("Collection", onBack)
-                    details()
+                    ProductDetails(product, photos, onSelect)
                 }
             }
         } else {
@@ -181,9 +166,9 @@ private fun ProductBoard(
             ) {
                 CollectionHeader("Collection", onBack)
                 Spacer(Modifier.height(8.dp))
-                StudioPhoto(product, photos, Modifier.widthIn(max = side).aspectRatio(1f), codes)
+                StudioPhoto(product, photos, Modifier.widthIn(max = side).aspectRatio(1f), marked = true)
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
-                    details()
+                    ProductDetails(product, photos, onSelect)
                 }
             }
         }
@@ -191,13 +176,7 @@ private fun ProductBoard(
 }
 
 @Composable
-private fun ProductDetails(
-    product: FormaProduct,
-    photos: StudioPhotos,
-    onSelect: (FormaProduct) -> Unit,
-    codes: BoardCodes,
-    onCodesChange: (BoardCodes) -> Unit,
-) {
+private fun ProductDetails(product: FormaProduct, photos: StudioPhotos, onSelect: (FormaProduct) -> Unit) {
     Spacer(Modifier.height(14.dp))
     FormaTitle(product.name, 38)
     Row(
@@ -241,48 +220,8 @@ private fun ProductDetails(
         }
     }
     Spacer(Modifier.height(12.dp))
-    FormaOptions(BoardCodes.entries, codes, BoardCodes::label, onCodesChange)
-    Spacer(Modifier.height(8.dp))
-    FormaBody(codes.guidance)
+    FormaBody("Lay this phone flat. Keep both black squares in view of the other camera.")
     Spacer(Modifier.height(12.dp))
-}
-
-@Composable
-internal fun <T> FormaOptions(
-    options: List<T>,
-    selected: T,
-    label: (T) -> String,
-    onSelect: (T) -> Unit,
-    dark: Boolean = false,
-) {
-    val foreground = if (dark) Paper else Ink
-    val background = if (dark) Ink else Paper
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().selectableGroup()
-            .background(if (dark) Paper.copy(alpha = 0.12f) else Parchment, RoundedCornerShape(16.dp))
-            .padding(4.dp),
-    ) {
-        val option = @Composable { item: T, modifier: Modifier ->
-            val active = item == selected
-            Box(
-                modifier.background(if (active) foreground else Color.Transparent, RoundedCornerShape(12.dp))
-                    .selectable(active, role = Role.RadioButton) { onSelect(item) }
-                    .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label(item), color = if (active) background else foreground, fontSize = 14.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    lineHeight = 1.25.em, textAlign = TextAlign.Center,
-                )
-            }
-        }
-        if (maxWidth.value / LocalDensity.current.fontScale < 180) {
-            Column { options.forEach { option(it, Modifier.fillMaxWidth()) } }
-        } else {
-            Row { options.forEach { option(it, Modifier.weight(1f)) } }
-        }
-    }
 }
 
 @Composable
@@ -290,21 +229,21 @@ internal fun StudioPhoto(
     product: FormaProduct,
     photos: StudioPhotos,
     modifier: Modifier,
-    codes: BoardCodes? = null,
+    marked: Boolean = false,
 ) {
     Box(modifier.background(Parchment), contentAlignment = Alignment.Center) {
         val image = photos[product.id]
         if (image != null) {
             Image(
                 image,
-                codes?.let { "${product.name} ${product.type.lowercase()}. ${it.label}." },
+                if (marked) "${product.name} ${product.type.lowercase()} with two tracking markers" else null,
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
             )
-            if (codes == BoardCodes.Both || codes == BoardCodes.Single) {
+            if (marked) {
                 Canvas(Modifier.fillMaxSize()) {
                     drawMarker(product.topLeft)
-                    if (codes == BoardCodes.Both) drawMarker(product.bottomRight)
+                    drawMarker(product.bottomRight)
                 }
             }
         } else if (photos.containsKey(product.id)) {

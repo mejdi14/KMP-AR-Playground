@@ -21,26 +21,6 @@ putting the app in the background stops capture. **Night Sphere** opens the
 [skyline demo](../README.md) separately. Android diagnostics can still target
 `com.mejdi14.kmp_ar_playground.MainActivity` directly.
 
-## Choose a tracking mode
-
-Phone 1 controls which codes appear over the photo. Phone 2 controls how
-the camera tracks it. Set them separately. Both start with **Two codes**.
-Changing the viewer mode clears the previous lock. Choosing another
-product on Phone 1 restores both codes.
-
-| Phone 2 viewer | Phone 1 catalog | What to expect |
-| --- | --- | --- |
-| **Two codes** | **Two codes** | Frame both codes together to start. One remaining code can keep the model moving briefly. Show both again to recover. |
-| **One code** | **One code** | The top-left code alone can start and maintain tracking. Either corner works. If both are visible, the viewer uses the pair. |
-| **Screen lock** | **Two codes**, then **No codes** | Keep both codes visible until Phone 2 says **Screen lock ready**. Hide the codes and keep the photo in view. The source should change to **Photo details**. |
-
-The viewer shows which source last located the model. In **Screen lock**,
-the model can appear from the pair before the photo is ready. The viewer
-checks for matching details away from both code areas in a later frame.
-If the cue stays off, hold steady, reduce glare or move closer while keeping
-the whole square in view. Leave both codes visible if the photo lacks detail.
-After losing the model, show both codes again and wait for a fresh cue.
-
 ## Resize and try elsewhere on iPhone
 
 When the product name appears, pinch on the camera view or tap **−** and
@@ -58,8 +38,8 @@ you close the viewer.
 3. Drag with one finger to slide the model along the table. Tap again
    to place it at another spot facing you. Pinch or use the same size
    controls to adjust it in place.
-4. Tap **Back to catalog**. The viewer keeps the selected tracking mode.
-   Show both codes again, or either one in **One code** mode.
+4. Tap **Back to catalog** and frame both squares to scan the current
+   product on Phone 1 again.
 
 Table placement requires ARKit world tracking. An unsupported iPhone
 can still resize the photo preview. The Android viewer tracks the photo
@@ -67,17 +47,16 @@ at its default size. Either platform can display the catalog.
 
 ## Tracking limits
 
-Motion blur, reflections and steep angles can interrupt tracking. Only a
-new measurement extends visibility. The hold and fade times below apply
-to all modes. The one-marker time limits apply only to **Two codes**.
+To acquire a photo or switch products, the camera must see both markers for
+the same product in one frame. Motion blur, reflections and steep angles can
+interrupt tracking. Reframe both markers to recover.
 
 - **iPhone viewer** — For up to 900 ms after the last pair, one matching
   marker can update position and make small tilt corrections while tracking
   remains active. Large jumps and poor fits are rejected. The model and
   shadow stay fully visible for 260 ms after the last accepted measurement,
   then fade together and disappear at 420 ms, even if camera frames stop.
-  In **Two codes**, a single marker cannot restart tracking or extend
-  the 900 ms window.
+  A single marker cannot restart tracking or extend the 900 ms window.
 - **Android viewer** — One matching marker can update position for up to
   450 ms after the last pair. The model disappears without a fade once the
   last valid measurement is more than 240 ms old.
@@ -96,31 +75,10 @@ The apps use native camera and graphics APIs with a shared Kotlin tracker.
 See the [asset guide](../tools/forma/README.md) for the offline export tools,
 catalog photos and FRM1 mesh layout.
 
-## Two-phone comparison
+## Manual checks
 
-Run with Android displaying the catalog and iPhone viewing it, then swap
-roles. Use the same product and camera angle for each mode.
-
-1. **Two codes** — Start with both visible. Switch Phone 1 to **One code**
-   for two seconds. Expect a brief follow, then loss. Restore both to recover.
-2. **One code** — With just the top-left code visible, switch Phone 2 to
-   **One code**. Expect tracking to start and continue beyond two seconds.
-   Hide the last code until the model disappears. Restore one to recover.
-3. **Screen lock** — Select it with no codes visible. Expect framing guidance.
-   Show both codes. With the photo details obscured, the pair can still
-   place the model, but the ready cue should stay off. Reveal the photo,
-   wait for **Screen lock ready**, then select **No codes**.
-   The square should stay fixed as the overlays change. Pan gently and check
-   that the model follows the photo. Cover the photo for two seconds. The
-   model should disappear and stay gone when only the photo returns. Restore
-   both codes to recover.
-4. With codes hidden and photo tracking active, switch viewer modes and
-   back. Expect no previous model or ready cue until you frame both codes
-   again. Try a different product and check the new name and source.
-
-### Default mode and camera checks
-
-Return both phones to **Two codes** for these checks.
+Run once with Android displaying the catalog and iPhone viewing it, then
+swap roles.
 
 - Start with camera permission unset. The chooser and collection should
   show plain photos without a permission prompt. Each **View in 3D** action

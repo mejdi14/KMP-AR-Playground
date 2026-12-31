@@ -36,19 +36,18 @@ internal class FormaDetector {
         offset: Int,
         byteCount: Long,
         read: (Int) -> Byte,
-    ): Map<FormaMarker, Array<FormaPoint>>? {
-        // Null means no current image. An empty map still has fresh luma.
+    ): Map<FormaMarker, Array<FormaPoint>> {
         if (sourceWidth !in 32..16384 || sourceHeight !in 32..16384 ||
             offset < 0 || pixelStride < 1
-        ) return null
+        ) return emptyMap()
         val rowBytes = (sourceWidth - 1L) * pixelStride + 1
         val required = offset + (sourceHeight - 1L) * rowStride + rowBytes
-        if (rowStride < rowBytes || required > min(byteCount, Int.MAX_VALUE.toLong())) return null
+        if (rowStride < rowBytes || required > min(byteCount, Int.MAX_VALUE.toLong())) return emptyMap()
 
         val factor = min(1.0, FORMA_SAMPLE_EDGE.toDouble() / max(sourceWidth, sourceHeight))
         val w = (sourceWidth * factor).roundToInt()
         val h = (sourceHeight * factor).roundToInt()
-        if (min(w, h) < 32) return null
+        if (min(w, h) < 32) return emptyMap()
         resize(w, h)
         val sx = sourceWidth.toDouble() / w
         val sy = sourceHeight.toDouble() / h
@@ -59,14 +58,6 @@ internal class FormaDetector {
             for (x in 0 until w) gray[start + x] = read(row + sourceColumns[x])
         }
         return findMarkers(sx, sy)
-    }
-
-    // Sample the detector's private copy before the next detect() call.
-    fun luma(camera: FormaCamera, sensorX: Double, sensorY: Double): Int {
-        val x = sensorX * width / camera.width - 0.5
-        val y = sensorY * height / camera.height - 0.5
-        if (!(x >= 0 && x < width - 1 && y >= 0 && y < height - 1)) return -1
-        return sample(x, y).roundToInt()
     }
 
     private fun resize(w: Int, h: Int) {

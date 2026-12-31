@@ -21,14 +21,13 @@ import javax.microedition.khronos.opengles.GL10
 internal class FormaCameraView(
     context: Context,
     private val lifecycle: Lifecycle,
-    private val onTracking: (FormaTrackingMode, FormaTracking?) -> Unit,
+    private val onProduct: (FormaProduct?) -> Unit,
     private val onFailure: (String) -> Unit,
 ) : GLSurfaceView(context), DefaultLifecycleObserver, DisplayManager.DisplayListener {
     private val main = Handler(Looper.getMainLooper())
     private val displays = checkNotNull(context.getSystemService(DisplayManager::class.java))
     private var resumed = false
     private var ready = false
-    private var mode = FormaTrackingMode.TWO_CODES
     @Volatile private var capture: FormaCapture? = null
 
     init {
@@ -89,21 +88,14 @@ internal class FormaCameraView(
 
     private fun rotationDegrees() = (display?.rotation ?: 0) * 90
 
-    fun setTrackingMode(next: FormaTrackingMode) {
-        if (mode == next) return
-        mode = next
-        capture?.select(next)
-        onTracking(mode, null)
-    }
-
     private fun start() {
         if (!resumed || !ready || capture != null) return
         lateinit var run: FormaCapture
-        run = FormaCapture(context.applicationContext, mode, ::requestRender) { fail(run, it) }
+        run = FormaCapture(context.applicationContext, ::requestRender) { fail(run, it) }
         run.displayDegrees = rotationDegrees()
         capture = run
         keepScreenOn = true
-        onTracking(mode, null)
+        onProduct(null)
         run.start()
         main.postDelayed(watchdog, 5000)
     }
@@ -126,7 +118,6 @@ internal class FormaCameraView(
         capture = null
         keepScreenOn = false
         old?.close()
-        onTracking(mode, null)
     }
 
     private val checkFreshness = Runnable { if (capture != null) requestRender() }
@@ -142,8 +133,8 @@ internal class FormaCameraView(
 
     private inner class Scene : Renderer {
         private var graphics: FormaGl? = null
-        private var owner: FormaCapture.Selection? = null
-        private var visible: FormaTracking? = null
+        private var owner: Any? = null
+        private var visible: FormaProduct? = null
         private var w = 0
         private var h = 0
 
@@ -164,24 +155,16 @@ internal class FormaCameraView(
             if (w <= 0 || h <= 0) return
             try {
                 val scene = graphics ?: FormaGl(context.assets).also { graphics = it }
-                val selection = run.selection
-                if (owner !== selection) {
-                    owner = selection
+                if (owner !== run.token) {
+                    owner = run.token
                     scene.resetPreview()
                     visible = null
                 }
-                val next = scene.draw(run, selection, w, h)
+                val next = scene.draw(run, w, h)
                 check(glGetError() == GL_NO_ERROR)
-                if (capture !== run || run.selection !== selection) {
-                    // The mode or surface changed during the upload. Discard this draw before swap.
-                    glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-                    return
-                }
-                if (visible != next) {
+                if (visible !== next) {
                     visible = next
-                    main.post {
-                        if (capture === run && run.selection === selection) onTracking(selection.mode, next)
-                    }
+                    main.post { if (capture === run) onProduct(next) }
                 }
                 // Continue checking isFresh even if no more images arrive. Idle after loss.
                 main.removeCallbacks(checkFreshness)
