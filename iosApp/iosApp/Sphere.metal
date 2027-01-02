@@ -267,6 +267,36 @@ fragment float4 showFragment(ShowVertex in [[stage_in]], texture2d<float> globe 
     return float4(min(c, 0.75) + excess / (1 + 4 * excess), 1);
 }
 
+// The display as a whole ball for a menu. Most of the artwork is centered a little above the
+// equator, so look down on it slightly. The caller moves the cut to the lower pole.
+fragment float4 orbFragment(ShowVertex in [[stage_in]], texture2d<float> globe [[texture(4)]],
+                            constant SphereUniforms &u [[buffer(0)]], constant float4 *seeds [[buffer(1)]]) {
+    // Leave one pixel around the ball for its soft edge.
+    const float pixel = 2 * fwidth(in.uv.x);
+    const float radius = max(0.5f, 1 - pixel);
+    const float2 q = float2(2 * in.uv.x - 1, 1 - 2 * in.uv.y) / radius;
+    const float r = length(q);
+    const float coverage = saturate(0.5f + (1 - r) * radius / pixel);
+    // Stay on the limb outside the ball, which keeps the derivatives of the edge pixels finite.
+    const float2 p = q / max(r, 1.0f);
+    const float z = sqrt(max(0.0f, 1 - dot(p, p)));
+    const float c = cos(0.17f), s = sin(0.17f);
+    const float3 n = normalize(float3(p.x, c * p.y + s * z, c * z - s * p.y));
+
+    const float falloff = (0.60 + 0.40 * smoothstep(0.0, 0.8, z)) * (0.88 + 0.12 * smoothstep(-1.0, 0.1, p.y));
+    const float3 lit = showColor(n, u, seeds, globe) * falloff;
+    const float3 color = linearDisplay(mix(float3(0.018, 0.022, 0.035), lit, u.material.x));
+    // The same gain and shoulder as the building in opticalComposite.
+    const float3 radiance = color * 1.30;
+    const float3 excess = max(radiance - 0.68, 0.0);
+    const float3 mapped = min(radiance, 0.68) + excess / (1.0 + excess / 0.32);
+    const float peak = max(max(radiance.r, radiance.g), radiance.b);
+    const float gain = max(max(mapped.r, mapped.g), mapped.b) / max(peak, 0.0001f);
+    const float3 v = saturate(mix(mapped, radiance * gain, 0.36 * smoothstep(0.68, 1.55, peak)));
+    const float3 encoded = select(1.055 * powr(v, float3(1.0 / 2.4)) - 0.055, 12.92 * v, v <= 0.0031308);
+    return float4(encoded, 1) * coverage;
+}
+
 static float3 plinthColor(float3 p, float3 material, float3 palette) {
     const float down = (material.y - p.y) / material.z;
     if (down > 0.9999) return float3(0.018, 0.024, 0.035);
