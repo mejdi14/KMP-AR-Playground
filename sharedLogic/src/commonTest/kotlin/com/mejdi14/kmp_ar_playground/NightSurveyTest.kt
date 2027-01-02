@@ -26,7 +26,31 @@ class NightSurveyTest {
         assertTrue(progress.needsMoreViews(9.1, 8, hasWalls = false, pendingWall = true))
         assertFalse(progress.needsMoreViews(11.5, 8, hasWalls = false, pendingWall = true))
         assertTrue(progress.needsMoreViews(11.6, 10, hasWalls = true, pendingWall = true))
-        assertFalse(progress.needsMoreViews(12.0, 11, hasWalls = true, pendingWall = true))
+        assertTrue(progress.needsMoreViews(14.9, 14, hasWalls = true, pendingWall = true))
+        assertFalse(progress.needsMoreViews(15.0, 15, hasWalls = true, pendingWall = true))
+    }
+
+    @Test
+    fun aSecondBuildingGetsAFewSecondsAndOnlyWhileItIsPending() {
+        val progress = SurveyProgress()
+        assertTrue(progress.needsMoreViews(6.0, 16, hasWalls = true, pendingWall = true))
+        assertTrue(progress.needsMoreViews(9.9, 22, hasWalls = true, pendingWall = true))
+        assertFalse(progress.needsMoreViews(9.9, 22, hasWalls = true, pendingWall = false))
+        assertFalse(progress.needsMoreViews(10.1, 23, hasWalls = true, pendingWall = true))
+    }
+
+    @Test
+    fun withoutAWallNewViewsReplaceTheUsualPatienceUpToTheLimit() {
+        val still = SurveyProgress()
+        still.needsMoreViews(3.0, 4, hasWalls = false, pendingWall = false)
+        assertFalse(still.givesUp(8.9))
+        assertTrue(still.givesUp(9.1))
+        val moving = SurveyProgress()
+        for (i in 1..30) {
+            moving.needsMoreViews(i * .5, i, hasWalls = false, pendingWall = false)
+            if (i < 30) assertFalse(moving.givesUp(i * .5 + .1), "At ${i * .5} s")
+        }
+        assertTrue(moving.givesUp(15.1))
     }
 
     @Test

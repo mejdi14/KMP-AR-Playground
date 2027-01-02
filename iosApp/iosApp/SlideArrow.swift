@@ -9,7 +9,7 @@ struct SlideArrow: View {
     private let amber = Color(red: 1, green: 0.7, blue: 0.3)
     private let ink = Color(red: 0.04, green: 0.07, blue: 0.12)
     private let badge: CGFloat = 38
-    /// The tip stays empty until the scan has enough, also when it asks for a little more at the end.
+    /// The tip stays empty until the scan has enough.
     private let beforeTip = 0.93
     private var right: Bool { guidance.direction == .right }
 
@@ -17,6 +17,7 @@ struct SlideArrow: View {
         switch guidance.state {
         case .slowDown: "Keep sliding slowly"
         case .doNotTurn: "Slide the phone, don’t turn it"
+        case .keepInView: "Keep the whole building in view"
         case .done: "Done"
         default: "Slide \(right ? "right" : "left") · \(guidance.centimeters) cm to go"
         }
@@ -117,6 +118,7 @@ extension SlideGuidance {
         switch state {
         case .slowDown: "Keep sliding slowly."
         case .doNotTurn: "Slide the phone, don’t turn it."
+        case .keepInView: "Keep the whole building in view."
         case .done: "That’s enough sliding."
         default: "Slide the phone slowly to the \(direction == .right ? "right" : "left")."
         }

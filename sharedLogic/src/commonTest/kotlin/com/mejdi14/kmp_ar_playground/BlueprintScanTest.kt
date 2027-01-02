@@ -277,6 +277,56 @@ class BlueprintScanTest {
         assertEquals(BlueprintPhase.FINISHED, scan.advance(display(), 7.4, true).phase)
     }
 
+    /** One view every half second, a centimeter apart, seen by a guide that follows a whole slide. */
+    private fun slide(yaw: (Int) -> Double = { 0.0 }, wallAt: Int = Int.MAX_VALUE, pendingAt: Int = Int.MAX_VALUE): List<SlideGuidance> {
+        val guide = SlideGuide()
+        return (0..250).mapNotNull { i ->
+            val views = 1 + i / 5
+            guide.advance(display(yaw(views), views * .01), i * .1, views, views >= wallAt, views in pendingAt until wallAt, false)
+        }
+    }
+
+    @Test
+    fun theArrowNeverCountsTheSameCentimetersTwice() {
+        for (steps in listOf(slide(), slide(wallAt = 20, pendingAt = 16), slide(wallAt = 6), slide(yaw = { if (it in 6..9) .3 else 0.0 }))) {
+            val counted = steps.filter { it.state == SlideState.SLIDE }.map { it.centimeters }
+            assertEquals(SlideGuidance.START.centimeters, counted.first())
+            assertEquals(counted.sortedDescending(), counted)
+            assertTrue(steps.zipWithNext().all { (a, b) -> b.progress >= a.progress })
+            assertTrue(steps.all { it.progress < 1 && it.state != SlideState.DONE }, "Only the scan finishes the arrow")
+            val end = steps.indexOfLast { it.state == SlideState.SLIDE }
+            assertTrue(steps.drop(end + 1).all { it.state == SlideState.SLOW_DOWN })
+        }
+    }
+
+    @Test
+    fun aTurnThatAddsUpOverTheSlideIsNoticedAndForgiven() {
+        // One and a half degrees with every centimeter, and back again.
+        val steps = slide(yaw = { view -> -.026 * if (view <= 16) view else max(0, 32 - view) })
+        val states = steps.map { it.state }
+        val order = states.filterIndexed { i, s -> i == 0 || states[i - 1] != s }
+        assertEquals(listOf(SlideState.SLIDE, SlideState.DO_NOT_TURN, SlideState.KEEP_IN_VIEW, SlideState.DO_NOT_TURN, SlideState.SLOW_DOWN), order)
+        // Once a building is found there, the phone should stay there.
+        val found = slide(yaw = { view -> -.026 * min(view, 16) }, pendingAt = 16)
+        assertEquals(SlideState.SLOW_DOWN, found.last().state)
+    }
+
+    @Test
+    fun theCheckmarkWaitsForAMeasuredBuilding() {
+        val scan = BlueprintScan()
+        scan.advance(display(), 0.0, false)
+        scan.accept(town)
+        var t = .1
+        while (t < 9) {
+            val frame = scan.advance(display(), t, false)
+            val slide = frame.slide
+            if (frame.phase == BlueprintPhase.SCANNING) assertTrue(slide != null && slide.state != SlideState.DONE)
+            if (slide?.state == SlideState.DONE) assertTrue("2 buildings" in frame.readout || "lawn" in frame.readout)
+            if (frame.phase == BlueprintPhase.CHOOSING) assertNull(slide)
+            t += .1
+        }
+    }
+
     @Test
     fun everyLabelCharacterHasStrokes() {
         for (c in "0123456789.m≈") assertTrue(StrokeText.lines(c).isNotEmpty(), "Missing $c")

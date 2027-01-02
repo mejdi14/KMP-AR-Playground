@@ -1,27 +1,40 @@
 package com.mejdi14.kmp_ar_playground
 
+import kotlin.math.min
+
 /** Per scan. Only a new camera position can renew the time for another search. */
 internal class SurveyProgress {
     companion object {
         // Seven half votes settle a faint edge. Searches at views eight and ten can then agree.
         const val FAINT_VIEWS = 10
+        /** Recorded scans confirmed their first wall at 16 to 20 views. */
+        const val USUAL_VIEWS = 18
+        private const val PATIENCE_SECONDS = 9.0
         private const val RECENT_SECONDS = 2.5
-        private const val LIMIT_SECONDS = 12.0
+        private const val LIMIT_SECONDS = 15.0
+        /** For another building, once the first is confirmed. */
+        private const val SECOND_SECONDS = 4.0
     }
 
     private var views = 0
     private var lastView = Double.NEGATIVE_INFINITY
+    private var wallAt = Double.POSITIVE_INFINITY
 
     fun needsMoreViews(elapsed: Double, samples: Int, hasWalls: Boolean, pendingWall: Boolean): Boolean {
         if (samples > views) {
             views = samples
             lastView = elapsed
         }
+        if (hasWalls) wallAt = min(wallAt, elapsed)
         // A bright wall can be confirmed at six even when most of the picture looks well lit.
         // After ten views only a new candidate awaiting its second search buys more time.
-        return (pendingWall || hasWalls && views < FAINT_VIEWS) &&
-            elapsed - lastView < RECENT_SECONDS && elapsed < LIMIT_SECONDS
+        return (pendingWall && elapsed < wallAt + SECOND_SECONDS || hasWalls && views < FAINT_VIEWS) && arriving(elapsed)
     }
+
+    /** Without any wall, new views keep the scan going past its usual patience, up to the limit. */
+    fun givesUp(elapsed: Double) = elapsed > PATIENCE_SECONDS && !arriving(elapsed)
+
+    private fun arriving(elapsed: Double) = elapsed - lastView < RECENT_SECONDS && elapsed < LIMIT_SECONDS
 }
 
 /** One observation per fully projected block and distinct, color-bearing camera view. */

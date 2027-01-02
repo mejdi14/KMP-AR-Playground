@@ -47,12 +47,10 @@ class BlueprintScan {
         private const val SHORTEST = 3.0
         /** Normal wait for lawn when buildings have already been found. */
         private const val LAWN_PATIENCE = 7.0
-        private const val PATIENCE = 9.0
         private const val HINT_HOLD = 2.0
         private const val SEARCH = 1.5
         private const val DOME = .5
         private const val REVEAL = 4.2
-        private const val FRAMING = "Keep the roof, windows and ground in view."
     }
 
     /** What is being placed, at its starting size. Null fits a sphere to the open ground instead. */
@@ -196,7 +194,7 @@ class BlueprintScan {
                     spot = survey!!.spot(measured!!, camera, observer)
                 }
                 if (spot != null || elapsed > LAWN_PATIENCE) enter(BlueprintPhase.SEARCHING, seconds)
-            } else if (walls.isEmpty() && elapsed > PATIENCE) {
+            } else if (walls.isEmpty() && collection.givesUp(elapsed)) {
                 trouble = when {
                     s?.dark == true -> ScanTrouble.DARK
                     s == null || s.samples < 6 -> ScanTrouble.STILL
@@ -225,11 +223,11 @@ class BlueprintScan {
 
     private fun sees(camera: PlacementCamera) = offer()?.let { camera.project(it.center) }?.inViewport == true
 
-    /** The checkmark may outlast the scanning by a moment. An unfinished arrow never does. */
+    /** The checkmark comes with the search for ground, which needs a measured building and never returns to scanning. */
     private fun slide(camera: PlacementCamera, seconds: Double): SlideGuidance? {
         if (phase != BlueprintPhase.SCANNING && phase != BlueprintPhase.SEARCHING) return null
-        return guide.advance(camera, seconds, survey?.samples ?: 0, survey?.pendingWall == true)
-            ?.takeIf { phase == BlueprintPhase.SCANNING || it.state == SlideState.DONE }
+        return guide.advance(camera, seconds, survey?.samples ?: 0, measured?.walls.orEmpty().isNotEmpty(),
+            survey?.pendingWall == true, phase == BlueprintPhase.SEARCHING)
     }
 
     fun advance(camera: PlacementCamera, seconds: Double, reducedMotion: Boolean): BlueprintFrame {
@@ -287,22 +285,15 @@ class BlueprintScan {
     private fun scanning(m: Measurements?, elapsed: Double): String {
         val initial = "Scanning the buildings"
         val s = survey
-        val measuring = !m?.walls.isNullOrEmpty()
-        val keepMoving = s == null || s.samples < SurveyProgress.FAINT_VIEWS || s.pendingWall
-        if (elapsed < 1.25 || measuring && !keepMoving) return initial
-        if (elapsed - hintAt >= HINT_HOLD && elapsed <= PATIENCE - HINT_HOLD) {
-            val next = when {
-                !measuring && s?.dark == true && !s.pendingWall -> "Try a brighter wall."
-                keepMoving -> initial
-                else -> FRAMING
-            }
+        if (elapsed < 1.25) return initial
+        if (elapsed - hintAt >= HINT_HOLD) {
+            val next = if (m?.walls.isNullOrEmpty() && s?.dark == true && !s.pendingWall) "Try a brighter wall." else initial
             if (next != hint) {
                 hint = next
                 hintAt = elapsed
             }
         }
-        // A late candidate can bring the arrow back after the last change of hint.
-        return hint?.takeIf { !keepMoving || it != FRAMING } ?: initial
+        return hint ?: initial
     }
 
     private fun status(m: Measurements?, camera: PlacementCamera, seconds: Double) = when (phase) {
@@ -311,8 +302,11 @@ class BlueprintScan {
         BlueprintPhase.CHOOSING -> spot.let {
             if (it == null) "No open lawn found. Tap the ground yourself." else if (sees(camera) || seconds - hiddenSince < .5) "Tap the ground" else turn(it, camera)
         }
-        BlueprintPhase.WEAK -> trouble.guidance + " Tap the ground yourself" +
-            if (trouble == ScanTrouble.STILL) ", or rescan and keep sliding sideways." else "."
+        BlueprintPhase.WEAK -> trouble.guidance + " Tap the ground yourself" + when (trouble) {
+            ScanTrouble.STILL -> ", or rescan and keep sliding sideways."
+            ScanTrouble.NO_BUILDING -> ", or rescan with a roof and the ground in view."
+            ScanTrouble.DARK -> "."
+        }
         BlueprintPhase.REVEALING, BlueprintPhase.FINISHED ->
             (if (model == null) "Locked · " else "Placed · ") + (if (m?.scale == SurveyScale.WINDOW_ROWS || floor != null) "" else "≈") + "${lockedPlan?.range?.roundToInt() ?: 0} m away"
     }
