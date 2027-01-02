@@ -1,44 +1,62 @@
 import Accessibility
 import SharedLogic
 import SwiftUI
+import UIKit
 
-/// A wheel of display styles over the blurred camera. It knows nothing about how a ball is drawn.
+/// A floating right-edge arc of display styles over a subtly blurred live camera backdrop.
 /// `orb` is asked again only when its style or `playing` changes. It should fill the square it is given.
 struct StylePicker<Orb: View>: View {
     private let reducedMotion: Bool
+    private let preview: (NightSphereStyle) -> Void
     private let choose: (NightSphereStyle) -> Void
     private let close: () -> Void
     private let orb: (NightSphereStyle, Bool) -> Orb
 
     @StateObject private var wheel: WheelMotion
     @State private var grab: (position: Double, translation: CGFloat)?
+    @State private var lastPreviewed: NightSphereStyle
     @GestureState private var dragging = false
-    @State private var chooseWidth: CGFloat = 84
 
-    private let ink = Color(white: 0.07)
+    private let glowAccent = Color(red: 0.72, green: 0.96, blue: 1.0)
 
-    init(current: NightSphereStyle, reducedMotion: Bool,
-         choose: @escaping (NightSphereStyle) -> Void, close: @escaping () -> Void,
-         @ViewBuilder orb: @escaping (_ style: NightSphereStyle, _ playing: Bool) -> Orb) {
+    init(
+        current: NightSphereStyle,
+        reducedMotion: Bool,
+        preview: @escaping (NightSphereStyle) -> Void = { _ in },
+        choose: @escaping (NightSphereStyle) -> Void,
+        close: @escaping () -> Void,
+        @ViewBuilder orb: @escaping (_ style: NightSphereStyle, _ playing: Bool) -> Orb
+    ) {
+        let initial = WheelEntry.all.firstIndex { $0.style == current } ?? 0
         self.reducedMotion = reducedMotion
+        self.preview = preview
         self.choose = choose
         self.close = close
         self.orb = orb
-        _wheel = StateObject(wrappedValue: WheelMotion(step: WheelEntry.all.firstIndex { $0.style == current } ?? 0))
+        _wheel = StateObject(wrappedValue: WheelMotion(step: initial))
+        _lastPreviewed = State(initialValue: WheelEntry.at(initial).style)
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let layout = WheelLayout(geometry.size)
-            ZStack {
-                backdrop
-                capsule(layout)
-                rows(layout)
-                chooseButton(layout)
-                header(layout)
+        ZStack {
+            backdrop
+
+            GeometryReader { geometry in
+                let layout = ArcLayout(geometry.size)
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .onTapGesture(perform: close)
+                        .accessibilityHidden(true)
+
+                    arc(layout)
+                    labelPill(layout)
+                    closeButton(layout)
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .highPriorityGesture(drag(pitch: layout.pitch))
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .highPriorityGesture(drag(pitch: layout.pitch))
         }
         .onChange(of: dragging) { _, active in
             // The system can end a touch without an onEnded.
@@ -46,138 +64,215 @@ struct StylePicker<Orb: View>: View {
             grab = nil
             wheel.settle(on: wheel.nearest, still: reducedMotion)
         }
+        .onChange(of: wheel.nearest) { _, index in
+            emitPreview(for: index)
+        }
         .sensoryFeedback(.selection, trigger: wheel.nearest)
         .onAppear { AccessibilityNotification.ScreenChanged().post() }
         .onDisappear(perform: wheel.stop)
-        .foregroundStyle(ink)
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, .dark)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, close)
     }
 
-    /// The white keeps dark text readable over a street at night.
+    /// Gently blurs the live AR camera with a light dark tint so the skyline and sphere stay visible.
     private var backdrop: some View {
-        Rectangle()
-            .fill(.regularMaterial)
-            .overlay(.white.opacity(0.42))
+        SubtleBackdropBlur(intensity: 0.24)
+            .overlay(Color.black.opacity(0.14))
             .ignoresSafeArea()
-            .contentShape(Rectangle())
-            .onTapGesture(perform: close)
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 
-    private func header(_ layout: WheelLayout) -> some View {
-        HStack {
-            Text("Explore")
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.bold))
-                    .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.7), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
-            .accessibilityIdentifier("stylePicker.close")
-        }
-        .frame(height: WheelLayout.header)
-        .padding(.leading, layout.left + layout.edge)
-        // The circle lines up with the capsule below. Its touch area is wider.
-        .padding(.trailing, layout.left + layout.edge - 6)
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    private func capsule(_ layout: WheelLayout) -> some View {
-        Capsule()
-            .fill(.white.opacity(0.62))
-            .overlay { Capsule().strokeBorder(.white.opacity(0.9), lineWidth: 1) }
-            .shadow(color: .black.opacity(0.1), radius: 18, y: 8)
-            .contentShape(Capsule())
-            .onTapGesture(perform: chooseSelected)
-            .frame(width: layout.capsule, height: 66 * layout.scale)
-            .position(x: layout.left + layout.ballX + layout.capsule / 2, y: layout.size.height / 2)
-            .accessibilityHidden(true)
-    }
-
-    private func chooseButton(_ layout: WheelLayout) -> some View {
-        Button("Choose", action: chooseSelected)
-            .buttonStyle(PillButtonStyle())
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chooseWidth = $0 }
-            .accessibilityHint("Shows this animation on the sphere.")
-            .accessibilityIdentifier("stylePicker.choose")
-            .padding(.trailing, layout.left + layout.edge + WheelLayout.inset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-    }
-
-    private func rows(_ layout: WheelLayout) -> some View {
-        let text = max(40, layout.column - layout.textX - layout.edge - WheelLayout.inset - chooseWidth - 8)
+    private func arc(_ layout: ArcLayout) -> some View {
+        let centerSnap = ArcLayout.focusStrength(Double(wheel.nearest) - wheel.position)
+        let indices = (wheel.nearest - 4)...(wheel.nearest + 4)
         return ZStack {
-            // The wheel has no ends, so a row is known by how far it is from the first style.
-            ForEach(wheel.nearest - 4...wheel.nearest + 4, id: \.self) { index in
-                row(index, text: text, layout)
+            ambientHalo(layout, strength: centerSnap)
+
+            // The wheel has no ends, so an orb is known by how far it is from the first style.
+            ForEach(indices, id: \.self) { index in
+                orbNode(index, layout)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
-        .mask { edges(layout) }
+        .mask { arcEdgeMask(layout) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Animation style")
         .accessibilityValue(WheelEntry.at(wheel.target).title)
+        .accessibilityHint("Swipe up or down to preview styles. Double tap to choose.")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: wheel.settle(on: wheel.target + 1, still: reducedMotion)
-            case .decrement: wheel.settle(on: wheel.target - 1, still: reducedMotion)
-            @unknown default: break
+            case .increment:
+                let next = wheel.target + 1
+                wheel.settle(on: next, still: reducedMotion)
+                if abs(next - wheel.nearest) <= 1 || reducedMotion {
+                    emitPreview(for: next)
+                }
+            case .decrement:
+                let next = wheel.target - 1
+                wheel.settle(on: next, still: reducedMotion)
+                if abs(next - wheel.nearest) <= 1 || reducedMotion {
+                    emitPreview(for: next)
+                }
+            @unknown default:
+                break
             }
         }
+        .accessibilityAction(.default, chooseSelected)
         .accessibilityIdentifier("stylePicker")
     }
 
-    /// The whole row turns about the center of the arc. Only the ball turns back, so its picture stays upright.
-    private func row(_ index: Int, text: CGFloat, _ layout: WheelLayout) -> some View {
-        let entry = WheelEntry.at(index)
+    private func ambientHalo(_ layout: ArcLayout, strength: Double) -> some View {
+        let gradient = RadialGradient(
+            colors: [glowAccent.opacity(0.28), glowAccent.opacity(0.09), Color.clear],
+            center: .center,
+            startRadius: layout.heroOrb * 0.34,
+            endRadius: layout.heroOrb * 0.96
+        )
+        let haloSize = layout.heroOrb * 1.92
+        return Circle()
+            .fill(gradient)
+            .frame(width: haloSize, height: haloSize)
+            .opacity(0.55 + 0.45 * strength)
+            .position(x: layout.centerOrbX, y: layout.centerY)
+            .allowsHitTesting(false)
+    }
+
+    private func focusRing(_ layout: ArcLayout, focus: Double) -> some View {
+        let ringGradient = LinearGradient(
+            colors: [Color.white.opacity(0.95), glowAccent.opacity(0.85)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        return Circle()
+            .strokeBorder(ringGradient, lineWidth: 1.5)
+            .shadow(color: glowAccent.opacity(0.55), radius: 6)
+            .frame(width: layout.ringDiameter, height: layout.ringDiameter)
+            .opacity(focus)
+            .allowsHitTesting(false)
+    }
+
+    private func orbNode(_ index: Int, _ layout: ArcLayout) -> some View {
         let offset = Double(index) - wheel.position
-        let tilt = Angle.degrees(-offset * WheelLayout.step)
-        return HStack(spacing: layout.gap) {
-            StyleBall(index: index, playing: layout.shows(offset), orb: orb)
+        let point = layout.position(for: offset)
+        let scale = ArcLayout.orbScale(offset)
+        let scaleRatio = scale / ArcLayout.heroScale
+        let focus = ArcLayout.focusStrength(offset)
+        let visible = layout.shows(offset)
+        let hitSize = max(44, layout.baseOrb * scale + 6)
+
+        return ZStack {
+            StyleBall(index: index, playing: visible, orb: orb)
                 .equatable()
-                .frame(width: layout.ball, height: layout.ball)
-                .rotationEffect(-tilt)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title).font(.headline.bold()).lineLimit(2)
-                Text(entry.loop).font(.subheadline).foregroundStyle(ink.opacity(0.55)).lineLimit(1)
+                .frame(width: layout.heroOrb, height: layout.heroOrb)
+
+            if focus > 0.01 {
+                focusRing(layout, focus: focus)
             }
-            .minimumScaleFactor(0.7)
-            .frame(width: text, alignment: .leading)
         }
-        .contentShape(Rectangle())
+        .scaleEffect(scaleRatio)
+        .frame(width: hitSize, height: hitSize)
+        .contentShape(Circle())
         .onTapGesture {
-            if index == wheel.target && abs(offset) < 0.25 { chooseSelected() }
-            else { wheel.settle(on: index, still: reducedMotion) }
+            if index == wheel.target && abs(offset) < 0.25 {
+                chooseSelected()
+            } else {
+                wheel.settle(on: index, still: reducedMotion)
+                if index == wheel.nearest {
+                    emitPreview(for: index)
+                }
+            }
         }
-        .padding(.leading, layout.ballX - layout.ball / 2)
-        .frame(width: layout.column, height: layout.ball, alignment: .leading)
-        .rotationEffect(tilt, anchor: UnitPoint(x: (layout.ballX + layout.radius) / layout.column, y: 0.5))
-        .opacity(WheelLayout.strength(offset))
-        .allowsHitTesting(layout.shows(offset))
-        .position(x: layout.left + layout.column / 2, y: layout.size.height / 2)
+        .opacity(ArcLayout.opacity(offset))
+        .allowsHitTesting(visible)
+        .zIndex(10 - abs(offset))
+        .position(point)
     }
 
-    private func edges(_ layout: WheelLayout) -> some View {
+    private func labelPill(_ layout: ArcLayout) -> some View {
+        let entry = WheelEntry.at(wheel.nearest)
+        return HStack(spacing: 7) {
+            Text(entry.title)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            Text(entry.loop)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background {
+            Capsule()
+                .fill(.black.opacity(0.55))
+                .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.75) }
+                .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+        }
+        .contentShape(Capsule())
+        .onTapGesture {
+            if abs(Double(wheel.target) - wheel.position) < 0.25 {
+                chooseSelected()
+            } else {
+                wheel.settle(on: wheel.nearest, still: reducedMotion)
+            }
+        }
+        .frame(width: layout.maxPillWidth, alignment: .trailing)
+        .position(x: layout.pillLeadingMargin + layout.maxPillWidth / 2, y: layout.centerY)
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.14), value: wheel.nearest)
+        .accessibilityHidden(true)
+    }
+
+    private func closeButton(_ layout: ArcLayout) -> some View {
+        Button(action: close) {
+            Image(systemName: "xmark")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background {
+                    Circle()
+                        .fill(.black.opacity(0.52))
+                        .overlay { Circle().strokeBorder(.white.opacity(0.22), lineWidth: 1) }
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .accessibilityIdentifier("stylePicker.close")
+        .padding(.trailing, layout.closeTrailingPadding)
+        .padding(.bottom, layout.closeBottomPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+    }
+
+    private func arcEdgeMask(_ layout: ArcLayout) -> some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: WheelLayout.header)
-            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: layout.fade)
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: layout.edgeFade)
             Color.black
-            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: layout.fade)
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: layout.edgeFade)
+            Color.clear.frame(height: layout.closeReserve)
         }
     }
 
-    private func chooseSelected() { choose(WheelEntry.at(wheel.target).style) }
+    private func emitPreview(for index: Int) {
+        let style = WheelEntry.at(index).style
+        guard style != lastPreviewed else { return }
+        lastPreviewed = style
+        preview(style)
+    }
+
+    private func chooseSelected() {
+        choose(WheelEntry.at(wheel.target).style)
+    }
 
     private func drag(pitch: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6)
@@ -197,7 +292,7 @@ struct StylePicker<Orb: View>: View {
     }
 }
 
-/// White capsule shared by Change in the clean view and Choose in the picker.
+/// White capsule used by Change in the clean view.
 struct PillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -219,6 +314,128 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
+/// Subtle GPU-safe blur over the live Metal camera using a paused UIViewPropertyAnimator.
+private struct SubtleBackdropBlur: UIViewRepresentable {
+    let intensity: CGFloat
+
+    func makeUIView(context: Context) -> SubtleBlurView {
+        SubtleBlurView(intensity: intensity)
+    }
+
+    func updateUIView(_ view: SubtleBlurView, context: Context) {
+        view.setIntensity(intensity)
+    }
+
+    static func dismantleUIView(_ view: SubtleBlurView, coordinator: ()) {
+        view.tearDown()
+    }
+}
+
+private final class SubtleBlurView: UIView {
+    private let effectView = UIVisualEffectView(effect: nil)
+    private var intensity: CGFloat
+    private var animator: UIViewPropertyAnimator?
+    private var tornDown = false
+
+    init(intensity: CGFloat) {
+        self.intensity = min(1, max(0, intensity))
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        backgroundColor = .clear
+        effectView.isUserInteractionEnabled = false
+        effectView.backgroundColor = .clear
+        effectView.frame = bounds
+        effectView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(effectView)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if let animator {
+            Self.stopAnimatorSafely(animator)
+        }
+    }
+
+    func setIntensity(_ value: CGFloat) {
+        let clamped = min(1, max(0, value))
+        guard clamped != intensity else { return }
+        intensity = clamped
+        guard !tornDown, window != nil else { return }
+        applyBlur(rebuild: false)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, !tornDown {
+            applyBlur(rebuild: false)
+        } else {
+            stopAnimator()
+        }
+    }
+
+    func tearDown() {
+        tornDown = true
+        NotificationCenter.default.removeObserver(self)
+        stopAnimator()
+        effectView.effect = nil
+    }
+
+    @objc private func handleWillEnterForeground() {
+        guard !tornDown, window != nil else { return }
+        applyBlur(rebuild: true)
+    }
+
+    private func applyBlur(rebuild: Bool) {
+        if !rebuild, let animator, animator.state == .active {
+            animator.fractionComplete = intensity
+            return
+        }
+        stopAnimator()
+        UIView.performWithoutAnimation {
+            effectView.effect = nil
+        }
+        let next = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak self] in
+            self?.effectView.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        }
+        next.pausesOnCompletion = true
+        next.fractionComplete = intensity
+        animator = next
+    }
+
+    private func stopAnimator() {
+        guard let animator else { return }
+        self.animator = nil
+        Self.stopAnimatorSafely(animator)
+    }
+
+    private nonisolated static func stopAnimatorSafely(_ animator: UIViewPropertyAnimator) {
+        MainActor.assumeIsolated {
+            switch animator.state {
+            case .active:
+                animator.stopAnimation(true)
+            case .stopped:
+                animator.finishAnimation(at: .current)
+            case .inactive:
+                break
+            @unknown default:
+                animator.stopAnimation(true)
+            }
+        }
+    }
+}
+
 /// Comparing these keeps the live pictures out of every frame of a turning wheel.
 private struct StyleBall<Orb: View>: View, Equatable {
     let index: Int
@@ -230,13 +447,11 @@ private struct StyleBall<Orb: View>: View, Equatable {
     var body: some View {
         orb(WheelEntry.at(index).style, playing)
             .clipShape(Circle())
-            .padding(2.5)
-            .background {
-                Circle().fill(.white).shadow(color: .black.opacity(0.18), radius: 10, y: 5)
-            }
+            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
     }
 }
 
+@MainActor
 private struct WheelEntry {
     let style: NightSphereStyle
     let title: String
@@ -244,8 +459,11 @@ private struct WheelEntry {
 
     static let all = NightSphereStyle.entries.map { style in
         let seconds = Int(style.loopSeconds)
-        return WheelEntry(style: style, title: style.title,
-                          loop: seconds % 60 == 0 ? "\(seconds / 60) minute loop" : "\(seconds) second loop")
+        return WheelEntry(
+            style: style,
+            title: style.title,
+            loop: seconds % 60 == 0 ? "\(seconds / 60)m" : "\(seconds)s"
+        )
     }
 
     static func at(_ index: Int) -> WheelEntry {
@@ -254,44 +472,78 @@ private struct WheelEntry {
     }
 }
 
-/// Measured on a card 333 points wide.
-private struct WheelLayout {
-    static let step = 17.0
-    static let header: CGFloat = 52
-    static let inset: CGFloat = 12
+/// Geometry for the right-edge curved arc across iPhone portrait, compact landscape, and iPad.
+private struct ArcLayout {
+    static let stepDegrees = 12.2
+    static let heroScale: CGFloat = 1.34
 
     let size: CGSize
     let scale: CGFloat
-    /// The wheel keeps to a centered column on iPad and in landscape.
-    let column: CGFloat
 
     init(_ size: CGSize) {
         self.size = size
-        scale = min(1.35, max(0.8, min(size.width / 333, size.height / 560)))
-        column = max(1, min(size.width, 460 * scale))
+        scale = min(1.22, max(0.62, min(size.width / 390, size.height / 740)))
     }
 
-    var left: CGFloat { (size.width - column) / 2 }
-    var edge: CGFloat { 18 * scale }
-    var gap: CGFloat { 13 * scale }
-    var ball: CGFloat { 88 * scale }
-    var ballX: CGFloat { 60 * scale }
-    var textX: CGFloat { ballX + ball / 2 + gap }
-    var capsule: CGFloat { max(0, column - ballX - edge) }
-    var radius: CGFloat { 390 * scale }
+    var trailingEdgePadding: CGFloat { min(24, max(0, (size.width - 430) * 0.04)) }
+    var baseOrb: CGFloat { 58 * scale }
+    var heroOrb: CGFloat { baseOrb * Self.heroScale }
+    var ringDiameter: CGFloat { heroOrb + 7 }
+    var radius: CGFloat { 420 * scale }
+    var centerInsetFromRight: CGFloat { 66 * scale + trailingEdgePadding }
+    var centerOrbX: CGFloat { size.width - centerInsetFromRight }
+    var arcCenterX: CGFloat { centerOrbX + radius }
+    var centerY: CGFloat { size.height < 480 ? size.height * 0.45 : size.height * 0.5 }
+
     /// How far a finger moves the wheel by one step.
-    var pitch: CGFloat { radius * Self.step * .pi / 180 }
-    var fade: CGFloat { min(110, size.height * 0.14) }
+    var pitch: CGFloat { radius * Self.stepDegrees * .pi / 180 }
+
+    var pillLeadingMargin: CGFloat { 16 }
+    var pillGap: CGFloat { 14 * scale }
+    var maxPillWidth: CGFloat {
+        max(96, centerOrbX - ringDiameter / 2 - pillGap - pillLeadingMargin)
+    }
+
+    var closeTrailingPadding: CGFloat { 16 + trailingEdgePadding }
+    var closeBottomPadding: CGFloat { 12 }
+    var closeReserve: CGFloat { 62 }
+    var edgeFade: CGFloat { min(72, size.height * 0.12) }
+
+    func position(for offset: Double) -> CGPoint {
+        let angle = offset * Self.stepDegrees * .pi / 180
+        let x = arcCenterX - radius * cos(angle)
+        let y = centerY + radius * sin(angle)
+        return CGPoint(x: x, y: y)
+    }
 
     func shows(_ offset: Double) -> Bool {
-        guard abs(offset) < 3.5 else { return false }
-        let y = size.height / 2 + radius * sin(offset * Self.step * .pi / 180)
-        return y + ball / 2 > Self.header && y - ball / 2 < size.height
+        guard abs(offset) < 3.6 else { return false }
+        let point = position(for: offset)
+        let half = baseOrb * Self.orbScale(offset) / 2
+        return point.y + half > 0
+            && point.y - half < size.height - closeReserve
+            && point.x - half < size.width + 4
     }
 
-    static func strength(_ offset: Double) -> Double {
-        let steps = [1, 0.65, 0.4, 0.2, 0, 0], away = min(4, abs(offset)), near = Int(away)
-        return steps[near] + (steps[near + 1] - steps[near]) * (away - Double(near))
+    /// Smoothly scales from ~1.34x at center down to ~0.79x–0.90x for neighboring orbs.
+    static func orbScale(_ offset: Double) -> CGFloat {
+        let d = abs(offset)
+        let heroBoost = 0.44 * exp(-d * d * 2.4)
+        let neighborBase = 0.90 - 0.14 * (1 - exp(-max(0, d - 0.4) * 0.65))
+        return CGFloat(neighborBase + heroBoost)
+    }
+
+    /// Smooth 0...1 weight peaking at the centered orb for the luminous ring and glow halo.
+    static func focusStrength(_ offset: Double) -> Double {
+        let t = max(0, min(1, 1 - abs(offset) / 0.55))
+        return t * t * (3 - 2 * t)
+    }
+
+    static func opacity(_ offset: Double) -> Double {
+        let stops = [1.0, 0.86, 0.58, 0.22, 0.0, 0.0]
+        let away = min(4.0, abs(offset))
+        let near = Int(away)
+        return stops[near] + (stops[near + 1] - stops[near]) * (away - Double(near))
     }
 }
 
@@ -352,8 +604,16 @@ private final class WheelMotion: ObservableObject {
 
 #if DEBUG
 #Preview("Styles") {
-    StylePicker(current: .blueCharacter, reducedMotion: false, choose: { _ in }, close: {}) { _, playing in
-        Circle().fill(playing ? .indigo : .gray)
+    ZStack {
+        LinearGradient(
+            colors: [Color(red: 0.04, green: 0.06, blue: 0.14), Color(red: 0.08, green: 0.12, blue: 0.24)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea()
+        StylePicker(current: .blueCharacter, reducedMotion: false, preview: { _ in }, choose: { _ in }, close: {}) { _, playing in
+            Circle().fill(playing ? .indigo : .gray)
+        }
     }
 }
 #endif
