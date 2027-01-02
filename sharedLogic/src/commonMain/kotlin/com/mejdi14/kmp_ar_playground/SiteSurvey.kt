@@ -198,21 +198,27 @@ class SiteSurvey internal constructor(
         return found
     }
 
-    internal fun clearance(p: PlanPoint, m: Measurements): Double = m.walls.minOf { it.nearest(p).to(p) }
+    /** To the nearest measured building. */
+    internal fun clearance(p: PlanPoint, m: Measurements): Double = m.walls.minOf { BuildingGap.nearest(it, p).to(p) }
 
     /**
      * The best place for a sphere on open lawn, or null. One in view wins over one the user has to turn to,
      * and near counts for more than big. Only grass is accepted, because nothing measured here can tell
      * a quiet road or a flat roof from a yard.
+     *
+     * [share] tells how much of its starting size a model can keep at a place with this clearance from buildings.
+     * It counts for more than near, and so does distance from the buildings.
      */
-    internal fun spot(m: Measurements, camera: PlacementCamera, observer: SurveyObserver? = null): OpenSpot? {
+    internal fun spot(
+        m: Measurements, camera: PlacementCamera, observer: SurveyObserver? = null, share: ((PlanPoint, Double) -> Double)? = null,
+    ): OpenSpot? {
         val search = if (observer == null) null else LawnSearch()
-        val best = spot(m, camera, search)
+        val best = spot(m, camera, search, share)
         if (search != null) observer?.searched(search, best)
         return best
     }
 
-    private fun spot(m: Measurements, camera: PlacementCamera, search: LawnSearch?): OpenSpot? {
+    private fun spot(m: Measurements, camera: PlacementCamera, search: LawnSearch?, share: ((PlanPoint, Double) -> Double)?): OpenSpot? {
         if (m.walls.isEmpty()) {
             search?.refuse(LawnCheck.NO_WALLS)
             return null
@@ -235,7 +241,9 @@ class SiteSurvey internal constructor(
                 search?.refuse(if (depth > COARSEST) LawnCheck.TOO_FAR else LawnCheck.TOO_NEAR)
                 continue
             }
-            val least = 1.1 / 2 * max(SMALLEST, range * SLIMMEST)
+            val smallest = max(SMALLEST, range * SLIMMEST)
+            val least = 1.1 / 2 * smallest
+            val gap = BuildingGap.needed(smallest)
             var azimuth = left
             while (azimuth < left + SurveyMap.COLUMNS * SurveyMap.STEP) {
                 val p = PlanPoint(range * sin(azimuth), -range * cos(azimuth))
@@ -244,24 +252,30 @@ class SiteSurvey internal constructor(
                     search?.refuse(closed(p, m))
                     continue
                 }
-                var square = clearance(p, m).pow(2)
+                val away = clearance(p, m)
+                if (away < gap) {
+                    search?.cramped(2 * away, 2 * gap)
+                    continue
+                }
+                var square = away * away
                 for (i in xs.indices) {
                     square = min(square, (xs[i] - p.x) * (xs[i] - p.x) + (zs[i] - p.z) * (zs[i] - p.z))
                     if (square < least * least) break
                 }
                 if (square < least * least) {
-                    search?.cramped(2 * sqrt(min(clearance(p, m).pow(2), xs.indices.minOf { (xs[it] - p.x).pow(2) + (zs[it] - p.z).pow(2) })), 2 * least)
+                    search?.cramped(2 * sqrt(min(away * away, xs.indices.minOf { (xs[it] - p.x).pow(2) + (zs[it] - p.z).pow(2) })), 2 * least)
                     continue
                 }
                 val radius = sqrt(square)
-                val diameter = floor(min(range * .27, radius * 2 / 1.1) + 1e-9)
+                val diameter = floor(minOf(range * .27, radius * 2 / 1.1, BuildingGap.widest(away)) + 1e-9)
                 val pixel = world(p, 0.0, m.eye)?.let { camera.project(it) }
                 val x = (pixel?.xPixels ?: 0.0) / camera.width
                 val y = (pixel?.yPixels ?: 0.0) / camera.height
                 val reach = .5 * diameter / range * (camera.focal / camera.width)
                 val shown = pixel != null && x - reach >= .06 && x + reach <= .94 && y in .3..0.76
                 val score = 6 * min(diameter / range, .2) - range / 60 +
-                    if (shown) 9 - .6 * abs(x - .5) - .4 * abs(y - .6) else 0.0
+                    (if (shown) 9 - .6 * abs(x - .5) - .4 * abs(y - .6) else 0.0) +
+                    (if (share != null) 4 * share(p, away) + min(away / range, 1.0) else 0.0)
                 if (score > highest) {
                     highest = score
                     best = OpenSpot(p, 2 * radius, diameter)

@@ -47,16 +47,21 @@ class BlueprintScan {
         private const val SHORTEST = 3.0
         /** Normal wait for lawn when buildings have already been found. */
         private const val LAWN_PATIENCE = 7.0
-        private const val PATIENCE = 9.0
         private const val HINT_HOLD = 2.0
         private const val SEARCH = 1.5
         private const val DOME = .5
         private const val REVEAL = 4.2
-        private const val FRAMING = "Keep the roof, windows and ground in view."
     }
 
-    /** What is being placed, at its starting size. Null fits a sphere to the open ground instead. */
+    /** What is being placed, at its starting size or as much of it as the buildings allow. Null fits a sphere to the open ground instead. */
     var model: SceneModel? = null
+        set(value) {
+            if (field != value) outdated = true
+            field = value
+        }
+
+    /** The offered spot was chosen for another model. */
+    private var outdated = false
 
     /** Set to explain a recorded scan. The app never does. */
     internal var observer: SurveyObserver? = null
@@ -124,31 +129,65 @@ class BlueprintScan {
     /** Take the offered spot, or stand the sphere where the ray meets the ground. Null at or above the horizon. */
     fun tap(frame: BlueprintFrame, x: Double, y: Double, seconds: Double): SpherePlacement? {
         if (frame.session !== this || phase != BlueprintPhase.CHOOSING && phase != BlueprintPhase.WEAK) return null
+        val spot = frame.camera.place(x, y, PlacementParameters.DEFAULT)?.onGround(eyeHeightMeters)
         val offer = offer()
         if (frame.offersSpot && offer != null) {
-            val circle = frame.camera.projectSphere(offer)
-            if (circle != null && hypot(x - circle.center.xPixels, y - circle.center.yPixels) < .65 * circle.widthPixels) {
-                return lock(sized(offer), seconds)
-            }
+            fun on(shape: SpherePlacement, reach: Double) = frame.camera.projectSphere(shape)
+                ?.let { hypot(x - it.center.xPixels, y - it.center.yPixels) < reach * it.widthPixels } ?: false
+            // The dome that is drawn there hides the ground behind it. In front of it another place can still be chosen.
+            val dome = sized(offer).let { resized(it, 2 * domeRadius(it.parameters.diameterMeters)) }
+            val behind = spot == null || plan(spot).range > plan(offer).range
+            if (on(offer, .65) || behind && on(dome, .5)) return lock(sized(offer), seconds)
         }
-        val ray = frame.camera.place(x, y, PlacementParameters.DEFAULT) ?: return null
-        val spot = ray.onGround(eyeHeightMeters) ?: return null
-        return lock(if (model == null) besideBuildings(spot) else sized(spot), seconds)
+        if (spot == null) return null
+        return lock(sized(besideBuildings(spot) ?: return null), seconds)
     }
 
-    private fun sized(placement: SpherePlacement) = model?.let(placement::atStartingSize) ?: placement
+    private fun started(placement: SpherePlacement) = model?.let(placement::atStartingSize) ?: placement
 
-    /** A sphere placed by hand is made smaller rather than reach into a measured building. */
-    private fun besideBuildings(placement: SpherePlacement): SpherePlacement {
-        val s = survey ?: return placement
-        val m = measured?.takeIf { it.walls.isNotEmpty() } ?: return placement
-        val c = placement.center
-        val room = 2 / 1.1 * s.clearance(PlanPoint(c.xMeters - s.origin.xMeters, c.zMeters - s.origin.zMeters), m)
-        val p = placement.parameters
-        if (room >= p.diameterMeters) return placement
-        val fitted = PlacementParameters.onGround(p.distanceMeters, max(room, PlacementParameters.MIN_DIAMETER_METERS)) ?: return placement
-        val lower = c.yMeters - p.elevationOffsetMeters + fitted.elevationOffsetMeters
-        return SpherePlacement(placement.origin, WorldPoint.create(c.xMeters, lower, c.zMeters) ?: return placement, fitted)
+    /** The size that will be placed: the starting size, or smaller where a measured building is too close for it. */
+    private fun sized(placement: SpherePlacement): SpherePlacement {
+        val start = started(placement)
+        val m = measured?.takeIf { it.walls.isNotEmpty() } ?: return start
+        val size = start.parameters.diameterMeters
+        val fitted = fitted(size, survey!!.clearance(plan(start), m))
+        return if (fitted == size) start else resized(start, fitted)
+    }
+
+    private fun fitted(size: Double, clearance: Double) = (BuildingGap.widest(clearance) / spread).coerceIn(smallest(size), size)
+
+    private fun smallest(size: Double) = min(size, PlacementParameters.MIN_DIAMETER_METERS)
+
+    /** Width for each meter of size. A figure's size is its height, and Unit-01 is widest sitting down. */
+    private val spread get() = if (model == SceneModel.UNIT01) .76 else 1.0
+
+    private fun resized(placement: SpherePlacement, size: Double) =
+        PlacementParameters.onGround(placement.parameters.distanceMeters, size)?.let(placement::adjusted) ?: placement
+
+    private fun plan(placement: SpherePlacement): PlanPoint {
+        val o = survey?.origin ?: placement.origin
+        return PlanPoint(placement.center.xMeters - o.xMeters, placement.center.zMeters - o.zMeters)
+    }
+
+    /**
+     * The tapped ground, or a little farther from a building that leaves no room there even for the smallest size.
+     * Null for a tap on a building, which is no ground, and where anything would touch one.
+     */
+    private fun besideBuildings(spot: SpherePlacement): SpherePlacement? {
+        val m = measured?.takeIf { it.walls.isNotEmpty() } ?: return spot
+        val s = survey!!
+        val p = plan(spot)
+        // The distance has a lower limit, so the spot can be farther along the line of sight than the ground.
+        val depth = spot.origin.yMeters - spot.center.yMeters + spot.parameters.elevationOffsetMeters
+        val seen = PlanPoint(p.x * m.eye / depth, p.z * m.eye / depth)
+        if (m.walls.any { BuildingGap.covers(it, seen, m.eye) }) return null
+        val width = smallest(started(spot).parameters.diameterMeters) * spread
+        val needed = BuildingGap.needed(width)
+        if (s.clearance(p, m) >= needed) return spot
+        return BuildingGap.clear(p, m, needed).takeIf { s.clearance(it, m) >= needed }
+            ?.let { standing(it, spot.parameters.diameterMeters) }
+            ?.takeIf { !it.parameters.nearby }
+            ?: spot.takeIf { s.clearance(p, m) > width / 2 }
     }
 
     fun takeOffer(seconds: Double): SpherePlacement? {
@@ -157,19 +196,29 @@ class BlueprintScan {
     }
 
     private fun lock(placement: SpherePlacement, seconds: Double): SpherePlacement {
-        val o = survey?.origin ?: placement.origin
         locked = placement
-        lockedPlan = PlanPoint(placement.center.xMeters - o.xMeters, placement.center.zMeters - o.zMeters)
+        lockedPlan = plan(placement)
         enter(BlueprintPhase.REVEALING, seconds)
         return placement
     }
 
-    private fun offer(): SpherePlacement? {
+    private fun offer(): SpherePlacement? = spot?.let { standing(it.center, it.diameter) }
+
+    private fun look(camera: PlacementCamera): OpenSpot? {
+        outdated = false
+        return survey!!.spot(measured!!, camera, observer, model?.let { ::share })
+    }
+
+    /** How much of its starting size the model keeps at a place, from 0 to 1. */
+    private fun share(p: PlanPoint, clearance: Double): Double {
+        val size = started(standing(p, PlacementParameters.MIN_DIAMETER_METERS) ?: return 0.0).parameters.diameterMeters
+        return fitted(size, clearance) / size
+    }
+
+    private fun standing(at: PlanPoint, diameter: Double): SpherePlacement? {
         val s = survey ?: return null
-        val open = spot ?: return null
-        val foot = s.world(open.center, 0.0, eyeHeightMeters) ?: return null
-        val distance = hypot(open.center.range, eyeHeightMeters)
-        val parameters = PlacementParameters.onGround(distance, open.diameter) ?: return null
+        val foot = s.world(at, 0.0, eyeHeightMeters) ?: return null
+        val parameters = PlacementParameters.onGround(hypot(at.range, eyeHeightMeters), diameter) ?: return null
         val center = WorldPoint.create(foot.xMeters, foot.yMeters + parameters.elevationOffsetMeters, foot.zMeters) ?: return null
         return SpherePlacement(s.origin, center, parameters).takeIf { it.isOutsideShell() }
     }
@@ -193,10 +242,10 @@ class BlueprintScan {
             if (settled && elapsed > SHORTEST) {
                 if (searched !== survey || elapsed > LAWN_PATIENCE) {
                     searched = survey
-                    spot = survey!!.spot(measured!!, camera, observer)
+                    spot = look(camera)
                 }
                 if (spot != null || elapsed > LAWN_PATIENCE) enter(BlueprintPhase.SEARCHING, seconds)
-            } else if (walls.isEmpty() && elapsed > PATIENCE) {
+            } else if (walls.isEmpty() && collection.givesUp(elapsed)) {
                 trouble = when {
                     s?.dark == true -> ScanTrouble.DARK
                     s == null || s.samples < 6 -> ScanTrouble.STILL
@@ -211,10 +260,11 @@ class BlueprintScan {
         }
         // The offer stays put while it can be seen. Turn away for a moment and look for another one.
         if (phase == BlueprintPhase.CHOOSING && walls.isNotEmpty()) {
+            if (outdated) spot = look(camera) ?: spot
             if (sees(camera)) hiddenSince = Double.NaN
             else if (hiddenSince.isNaN()) hiddenSince = seconds
             else if (seconds - max(hiddenSince, lookedAt) > 1) {
-                spot = survey!!.spot(measured!!, camera, observer) ?: spot
+                spot = look(camera) ?: spot
                 lookedAt = seconds
             }
         }
@@ -225,11 +275,11 @@ class BlueprintScan {
 
     private fun sees(camera: PlacementCamera) = offer()?.let { camera.project(it.center) }?.inViewport == true
 
-    /** The checkmark may outlast the scanning by a moment. An unfinished arrow never does. */
+    /** The checkmark comes with the search for ground, which needs a measured building and never returns to scanning. */
     private fun slide(camera: PlacementCamera, seconds: Double): SlideGuidance? {
         if (phase != BlueprintPhase.SCANNING && phase != BlueprintPhase.SEARCHING) return null
-        return guide.advance(camera, seconds, survey?.samples ?: 0, survey?.pendingWall == true)
-            ?.takeIf { phase == BlueprintPhase.SCANNING || it.state == SlideState.DONE }
+        return guide.advance(camera, seconds, survey?.samples ?: 0, measured?.walls.orEmpty().isNotEmpty(),
+            survey?.pendingWall == true, phase == BlueprintPhase.SEARCHING)
     }
 
     fun advance(camera: PlacementCamera, seconds: Double, reducedMotion: Boolean): BlueprintFrame {
@@ -287,22 +337,15 @@ class BlueprintScan {
     private fun scanning(m: Measurements?, elapsed: Double): String {
         val initial = "Scanning the buildings"
         val s = survey
-        val measuring = !m?.walls.isNullOrEmpty()
-        val keepMoving = s == null || s.samples < SurveyProgress.FAINT_VIEWS || s.pendingWall
-        if (elapsed < 1.25 || measuring && !keepMoving) return initial
-        if (elapsed - hintAt >= HINT_HOLD && elapsed <= PATIENCE - HINT_HOLD) {
-            val next = when {
-                !measuring && s?.dark == true && !s.pendingWall -> "Try a brighter wall."
-                keepMoving -> initial
-                else -> FRAMING
-            }
+        if (elapsed < 1.25) return initial
+        if (elapsed - hintAt >= HINT_HOLD) {
+            val next = if (m?.walls.isNullOrEmpty() && s?.dark == true && !s.pendingWall) "Try a brighter wall." else initial
             if (next != hint) {
                 hint = next
                 hintAt = elapsed
             }
         }
-        // A late candidate can bring the arrow back after the last change of hint.
-        return hint?.takeIf { !keepMoving || it != FRAMING } ?: initial
+        return hint ?: initial
     }
 
     private fun status(m: Measurements?, camera: PlacementCamera, seconds: Double) = when (phase) {
@@ -311,8 +354,11 @@ class BlueprintScan {
         BlueprintPhase.CHOOSING -> spot.let {
             if (it == null) "No open lawn found. Tap the ground yourself." else if (sees(camera) || seconds - hiddenSince < .5) "Tap the ground" else turn(it, camera)
         }
-        BlueprintPhase.WEAK -> trouble.guidance + " Tap the ground yourself" +
-            if (trouble == ScanTrouble.STILL) ", or rescan and keep sliding sideways." else "."
+        BlueprintPhase.WEAK -> trouble.guidance + " Tap the ground yourself" + when (trouble) {
+            ScanTrouble.STILL -> ", or rescan and keep sliding sideways."
+            ScanTrouble.NO_BUILDING -> ", or rescan with a roof and the ground in view."
+            ScanTrouble.DARK -> "."
+        }
         BlueprintPhase.REVEALING, BlueprintPhase.FINISHED ->
             (if (model == null) "Locked · " else "Placed · ") + (if (m?.scale == SurveyScale.WINDOW_ROWS || floor != null) "" else "≈") + "${lockedPlan?.range?.roundToInt() ?: 0} m away"
     }
@@ -464,7 +510,8 @@ class BlueprintScan {
         val clear = open.clear - 2 * shift
         val size = offer()?.let(::sized)?.parameters?.diameterMeters ?: open.diameter
         val figure = model != null && model != SceneModel.SPHERE
-        val fits = figure || clear >= size
+        // A model only needs the lawn for its base. Its size already leaves room to the buildings.
+        val fits = model != null || clear >= size
         val gone = phase == BlueprintPhase.REVEALING
         val taken = lockedPlan?.let { it.to(open.center) < .5 } ?: true
         val k = fade * if (searching) smooth(0.0, .25, age) else 1.0
@@ -486,7 +533,14 @@ class BlueprintScan {
             dome(ink, open.center, domeRadius(size), 1.0, .75 * fade)
         }
         val lawn = "${meters(clear, m.scale)} of open lawn"
-        return if (figure) lawn else "$lawn ${if (fits) "≥" else "<"} ${size.roundToInt()} m sphere"
+        return when {
+            model == null -> "$lawn ${if (fits) "≥" else "<"} ${size.roundToInt()} m sphere"
+            figure || searching -> lawn
+            else -> {
+                val gap = survey!!.clearance(open.center, m) - size / 2
+                "${size.roundToInt()} m sphere, ${if (m.scale == SurveyScale.ASSUMED) "≈" else ""}${gap.toInt()} m clear of buildings"
+            }
+        }
     }
 
     /** A figure's size is its height, so its dome reaches just that high. */
