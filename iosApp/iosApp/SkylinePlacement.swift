@@ -392,7 +392,7 @@ final class SkylinePlacement: ObservableObject {
         case auto, performance, balanced, high, ultra
     }
     @Published var graphics = Graphics.auto
-    @Published var automaticOcclusion = true
+    @Published var automaticOcclusion = false
     var roofline: Roofline { experience.roofline }
     var canUndoRoofline: Bool { experience.canUndoRoofline }
     let landmarks = LandmarkTracker()
