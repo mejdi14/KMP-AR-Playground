@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -14,6 +15,13 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "SharedLogic"
             isStatic = true
+        }
+    }
+    // Replays recorded scans on a Mac through the same scan code. See docs/SCAN_RECORDING.md.
+    macosArm64 {
+        binaries.executable("scanReplay", listOf(NativeBuildType.RELEASE)) {
+            baseName = "scanReplay"
+            entryPoint = "com.mejdi14.kmp_ar_playground.main"
         }
     }
     android {

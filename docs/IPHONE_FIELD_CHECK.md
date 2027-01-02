@@ -13,6 +13,34 @@ Keep recordings, measurements and Instruments traces local, outside Git. Record 
 - Rotate the phone and lose tracking during the scan. It should carry on after a rotation and restart after tracking returns. Repeat with Reduce Motion.
 - Measure frame times and heat during the first ten seconds, when images are read.
 
+## Scan recordings and the arrow on iPhone
+
+Debug builds record every scan unless **Record scans** is off. To find the switch, skip a scan and look under **Scan the Buildings**. A red **REC** label shows while a scan is recorded. The phone keeps the newest five recordings and needs 1 GB free. See [Recording a building scan](SCAN_RECORDING.md) for the format.
+
+1. Scan as usual, also when it fails. A recording ends with the scan, or after 60 seconds.
+2. Connect and unlock the iPhone. Find its name with `xcrun devicectl list devices`, then copy the recordings to a folder outside the repository. Use your own bundle identifier if you changed it.
+
+   ```bash
+   xcrun devicectl device copy from --device "<device>" --domain-type appDataContainer --domain-identifier com.kmparplayground.nightsphere --source Documents/Scans --destination ~/NightSphereScans
+   ```
+
+3. Run the review from the repository. It needs NumPy and Pillow, and FFmpeg for the annotated video.
+
+   ```bash
+   python3 tools/scan_review.py ~/NightSphereScans
+   ```
+
+4. Open `summary.md` in the `.review` folder next to each recording. On the first one, check that the replay reports no difference. Then look at one portrait and one landscape image in `views.jpg`. The drawn edges should lie on real edges.
+
+Check the arrow during the same scans:
+
+- It starts pointing right at about 10 cm and fills only as the scan accepts views. Holding still or turning in place must not fill it.
+- Slide left from the start. After about 1.5 cm it points left and keeps what was already filled.
+- Slide fast, then turn the phone without sliding. It should say **Keep sliding slowly**, then **Slide the phone, don’t turn it**.
+- At the end a checkmark shows for about a second. The arrow must not cover the status or the buttons in portrait, landscape or with large text.
+- Rescan, and lose tracking during a scan. Each new scan starts with an empty arrow.
+- With VoiceOver the direction is spoken after the status. Repeat with Reduce Motion.
+
 ## Nearby occlusion on both phones
 
 For synchronized iPhone recordings, baseline selection and offline analysis, see [iPhone occlusion diagnostics](IOS_OCCLUSION_DIAGNOSTICS.md).
