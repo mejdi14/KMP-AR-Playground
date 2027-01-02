@@ -160,6 +160,7 @@ final class SkylinePlacement: ObservableObject {
         guard instances.isEmpty, !aligning else { return }
         recorder?.finish(.rescan)
         alignmentGeneration &+= 1
+        cleanView = false
         skippedScan = false
         missedGround = false
         let scan = BlueprintScan()
@@ -243,9 +244,20 @@ final class SkylinePlacement: ObservableObject {
         }
         if let scan { experience.useSurvey(scan: scan) }
         refreshLighting()
-        // Stay unlocked, so the size controls follow the reveal.
+        finishPlacing()
+        // The reveal plays on after the lock.
         scanPhase = .revealing
         return true
+    }
+
+    /// Nothing but the scene and one Change button. Touching and holding the camera brings the controls back.
+    @Published var cleanView = false
+
+    /// A sphere the user has just placed is done. Figures stay unlocked, so their controls follow.
+    private func finishPlacing() {
+        guard model == .sphere else { return }
+        lock()
+        cleanView = mode == .locked
     }
 
     /// Floors above the street, counted from zero. Everything measured scales with it.
@@ -504,6 +516,7 @@ final class SkylinePlacement: ObservableObject {
                 turn = presetStore == nil ? 0 : UserDefaults.standard.double(forKey: Self.turnKey)
                 restartPlayback()
                 presetMessage = "Preset restored and locked."
+                cleanView = model == .sphere
             }
         }
         guard aligned else {
@@ -699,7 +712,9 @@ final class SkylinePlacement: ObservableObject {
             missedGround = mode == .aiming
             return false
         }
-        return place(spot.atStartingSize(model: model.slot))
+        guard place(spot.atStartingSize(model: model.slot)) else { return false }
+        finishPlacing()
+        return true
     }
 
     /// The floor ARKit measured at this range along the tap. No height has to be assumed here.
@@ -707,7 +722,9 @@ final class SkylinePlacement: ObservableObject {
     func placeOnFloor(_ selection: SpherePlacement, distance: Double) -> Bool {
         guard mode == .aiming, !aligning, let spot = selection.onFloor(distanceMeters: distance) else { return false }
         leaveScan(.placed)
-        return place(spot.atStartingSize(model: model.slot))
+        guard place(spot.atStartingSize(model: model.slot)) else { return false }
+        finishPlacing()
+        return true
     }
 
     /// The tap landed on furniture.
@@ -762,6 +779,7 @@ final class SkylinePlacement: ObservableObject {
 
     func beginAdjusting() {
         if experience.beginAdjusting() {
+            cleanView = false
             turnBeforeAdjustment = turn
             if model == .unit01 { previousPose = pose }
             setAligning(false)
@@ -775,6 +793,7 @@ final class SkylinePlacement: ObservableObject {
     func cancel() {
         guard experience.cancel() else { return }
         alignmentGeneration &+= 1
+        cleanView = false
         missedGround = false
         if let turnBeforeAdjustment { turn = turnBeforeAdjustment }
         if let previousPose { pose = previousPose }
@@ -786,6 +805,7 @@ final class SkylinePlacement: ObservableObject {
     func reset() {
         guard experience.beginReset() else { return }
         alignmentGeneration &+= 1
+        cleanView = false
         setAligning(false)
         setCorrection(false)
         presetMessage = nil

@@ -6,7 +6,7 @@ struct SkylinePlacementPreview: View {
     @StateObject private var placement: SkylinePlacement
     private let selection: SpherePlacement
 
-    init(mode: InteractionMode) {
+    init(mode: InteractionMode, clean: Bool = false) {
         let parameters = PlacementParameters.companion.DEFAULT
         let origin = WorldPoint.companion.create(xMeters: 0, yMeters: 0, zMeters: 0)!
         let center = WorldPoint.companion.create(xMeters: 0, yMeters: 0, zMeters: -parameters.distanceMeters)!
@@ -15,6 +15,7 @@ struct SkylinePlacementPreview: View {
         model.updateTracking(.tracking)
         if mode == .adjusting || mode == .locked { model.place(selection) }
         if mode == .locked { model.lock() }
+        model.cleanView = clean
         self.selection = selection
         _placement = StateObject(wrappedValue: model)
     }
@@ -80,6 +81,10 @@ struct SkylinePlacementPreview: View {
 
 #Preview("Adjust in landscape", traits: .landscapeLeft) {
     SkylinePlacementPreview(mode: .adjusting)
+}
+
+#Preview("Clean view") {
+    SkylinePlacementPreview(mode: .locked, clean: true)
 }
 
 #Preview("Locked with large text") {

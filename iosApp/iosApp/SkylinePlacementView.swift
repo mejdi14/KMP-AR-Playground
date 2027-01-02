@@ -1,10 +1,11 @@
+import Accessibility
 import SharedLogic
 import SwiftUI
 
 struct SkylinePlacementView<Camera: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var placement: SkylinePlacement
-    @State private var cleanView = false
+    @State private var choosingStyle = false
     @State private var confirmingReset = false
     @State private var editingSlider = false
     @State private var draftDepth: Double?
@@ -23,6 +24,11 @@ struct SkylinePlacementView<Camera: View>: View {
     private let accent = Color(red: 0.62, green: 0.87, blue: 1)
     private let ink = Color(red: 0.04, green: 0.07, blue: 0.12)
 
+    /// A short tracking loss stays in the clean view. The panel returns once recalibration is the way out.
+    private var clean: Bool {
+        placement.cleanView && (placement.mode == .locked || placement.mode == .recovering && recalibrate == nil)
+    }
+
     var body: some View {
         ZStack {
             camera()
@@ -36,13 +42,16 @@ struct SkylinePlacementView<Camera: View>: View {
                     }
                 }
                 .ignoresSafeArea()
+                .allowsHitTesting(!choosingStyle)
                 .accessibilityHidden(true)
 
             if controlsAvailable {
-                if let phase = placement.scanPhase, placement.tracking == .tracking {
+                if choosingStyle {
+                    stylePicker
+                } else if clean {
+                    cleanControls
+                } else if let phase = placement.scanPhase, placement.tracking == .tracking {
                     scanControls(phase)
-                } else if cleanView && placement.mode == .locked {
-                    showControls
                 } else {
                     controls
                 }
@@ -61,10 +70,19 @@ struct SkylinePlacementView<Camera: View>: View {
             editingSlider = false
             rejectedAdjustment = false
             presetConfirmation = nil
-            if mode != .locked && mode != .recovering { cleanView = false }
+        }
+        .onChange(of: placement.cleanView) { _, clean in
+            if !clean { choosingStyle = false }
+        }
+        .onChange(of: placement.scanReport.status) { _, status in
+            // Nothing on screen says it during the sphere's reveal.
+            if placement.cleanView, placement.scanPhase == .revealing {
+                AccessibilityNotification.Announcement(status).post()
+            }
         }
         .onChange(of: controlsAvailable) { _, available in
             if !available {
+                choosingStyle = false
                 confirmingReset = false
                 presetConfirmation = nil
                 placement.setAligning(false)
@@ -77,7 +95,6 @@ struct SkylinePlacementView<Camera: View>: View {
         .confirmationDialog(recalibrate == nil ? "Reset all models?" : "Recalibrate tracking?",
                             isPresented: $confirmingReset, titleVisibility: .visible) {
             Button(recalibrate == nil ? "Reset All" : "Recalibrate", role: .destructive) {
-                cleanView = false
                 if let recalibrate { recalibrate() } else { placement.reset() }
             }
             .accessibilityIdentifier("placement.confirmReset")
@@ -282,7 +299,7 @@ struct SkylinePlacementView<Camera: View>: View {
     @ViewBuilder private var lockedActions: some View {
         heading("Placement locked", icon: "lock.fill")
         modelPicker
-        primary("Clean View", icon: "eye", id: "cleanView") { cleanView = true }
+        primary("Clean View", icon: "eye", id: "cleanView") { placement.cleanView = true }
         playback
         pairedActions {
             secondary("Unlock", id: "unlock", action: placement.beginAdjusting)
@@ -527,9 +544,84 @@ struct SkylinePlacementView<Camera: View>: View {
             .accessibilityHint("Opens a confirmation to remove this placement.")
     }
 
+    private var cleanControls: some View {
+        ZStack {
+            // Nothing may cover the reveal.
+            if placement.scanPhase == nil {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.6) { placement.cleanView = false }
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                if placement.mode == .recovering {
+                    trackingHint.transition(.opacity)
+                } else if placement.instances[.sphere] == nil {
+                    showControls
+                } else {
+                    changeButton.transition(.opacity)
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: placement.scanPhase == nil)
+        .animation(.easeOut(duration: 0.2), value: placement.mode == .recovering)
+    }
+
+    private var changeButton: some View {
+        Button("Change") {
+            withAnimation(.easeOut(duration: 0.3)) { choosingStyle = true }
+        }
+        .buttonStyle(PillButtonStyle())
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .accessibilityHint("Opens the list of animations.")
+        .accessibilityAction(named: "Show Controls") { placement.cleanView = false }
+        .accessibilityIdentifier("placement.change")
+        .padding(.trailing, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    private var trackingHint: some View {
+        Text(trackingGuidance ?? "Hold steady and return to your last view.")
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(ink.opacity(0.72), in: RoundedRectangle(cornerRadius: 20))
+            .foregroundStyle(.white)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("placement.guidance")
+            .padding(16)
+            .frame(maxWidth: 420, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    private var stylePicker: some View {
+        StylePicker(current: placement.style, reducedMotion: reduceMotion || placement.settings.reducedMotion,
+                    choose: { style in
+                        placement.setStyle(style)
+                        closeStylePicker()
+                    }, close: closeStylePicker) { styleOrb($0, playing: $1) }
+            // It never shrinks below the screen, so the edges stay covered while it fades.
+            .transition(.scale(scale: 1.04).combined(with: .opacity))
+            .zIndex(1)
+    }
+
+    private func closeStylePicker() {
+        withAnimation(.easeOut(duration: 0.25)) { choosingStyle = false }
+    }
+
+    /// Stands in for the live ball.
+    private func styleOrb(_ style: NightSphereStyle, playing: Bool) -> some View {
+        let hue = Double(style.ordinal) / Double(NightSphereStyle.entries.count)
+        return Circle()
+            .fill(RadialGradient(colors: [Color(hue: hue, saturation: 0.35, brightness: 1),
+                                          Color(hue: hue, saturation: 0.85, brightness: 0.45)],
+                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 80))
+            .opacity(playing ? 1 : 0.7)
+    }
+
+    /// Without a sphere there is no Change button, so the way back stays on screen.
     private var showControls: some View {
         Button {
-            cleanView = false
+            placement.cleanView = false
         } label: {
             Label("Show Controls", systemImage: "slider.horizontal.3")
                 .labelStyle(.iconOnly)

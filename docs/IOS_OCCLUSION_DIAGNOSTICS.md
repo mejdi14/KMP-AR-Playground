@@ -2,7 +2,7 @@
 
 ## First run
 
-1. Install the iOS app from Xcode. Lock a sphere and wait for the reveal to finish. Tap the sliders in Clean View, pause playback and scroll down to **Occlusion diagnostics**. Keep **Automatic occlusion** on. No launch arguments are needed.
+1. Install the iOS app from Xcode. Place a sphere and wait for the reveal to finish. Touch and hold the camera in Clean View to show the controls, pause playback and scroll down to **Occlusion diagnostics**. Keep **Automatic occlusion** on. No launch arguments are needed.
 2. Start with **B8 · People + walls**, **Extra ARKit streams** off and **Fast burst** off. Use the same quality, lighting, landmark correction and viewing position for each comparison. Leave the manual roof empty for the first series. All baselines retain the manual roof.
 3. Return to Clean View. The top bar shows the baseline, selected source, tracking state and tracking fade. Tap **Record 4s**. Start in clear sky, pan across the frame, hold briefly and return. The camera and sphere remain live. You can stop early.
 4. Use **Share capture** or the top share icon to save the `.occlusion` file to Files or AirDrop it to a Mac. Name the copy with the baseline and subject. Back in the locked controls, delete the temporary capture before starting another. Files contain full camera imagery, including areas outside the displayed crop. They stay in the app's temporary directory until deleted or purged by iOS. Share only deliberately and keep captures outside Git.

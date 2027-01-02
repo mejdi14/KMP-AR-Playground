@@ -114,9 +114,9 @@ For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video
 
 ## iOS placement controls
 
-Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.
+Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment, clean and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.
 
-On iPhone, choose **Skip Scan**, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and starts a fresh scan when tracking is ready.
+On iPhone, choose **Skip Scan**, wait for the reticle, then tap the ground or choose **Place at Center**. Sphere locks at once and opens **Clean View**, where only **Change** shows. After a scan, **Change** appears when the reveal ends. Verify that tapping elsewhere leaves the placement fixed. Choose **Change**, scroll the wheel, and check that **Choose** switches the animation while the close button and the empty background do not. Touch and hold the camera for 0.6 seconds to return to the controls. Choose **Unlock** to edit the placement and **Cancel** to restore the previous lock. Unit-01 and Shinji still wait for **Lock**. With only a figure placed, **Clean View** keeps **Show Controls** at the bottom right. Briefly cover the camera in **Clean View** and check that only the tracking guidance appears, then **Change** returns. Confirming **Reset** clears the placement and starts a fresh scan when tracking is ready.
 
 Run the flow in portrait and landscape with VoiceOver, larger accessibility text and Reduce Motion. At large text sizes, scroll the adjustments while the Lock and Cancel buttons stay available. The placement controls use the `placement.` accessibility identifier prefix.
 
