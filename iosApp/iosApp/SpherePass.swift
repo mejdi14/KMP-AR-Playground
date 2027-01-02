@@ -165,6 +165,52 @@ struct SphereDisplay {
     }
 }
 
+/// What showColor reads in Sphere.metal. Shared by the building and the small balls.
+enum DisplayArtwork {
+    /// Three evenly distributed, staggered layers. Index is also the stable shape and hue seed.
+    /// The gold angle prevents stacks of centers at the poles. Generated once, never per frame.
+    private static func formSeeds() -> [SIMD4<Float>] {
+        var result = [SIMD4<Float>]()
+        for (count, radius) in [(42, Float(0.344)), (36, 0.238), (18, 0.313)] {
+            for i in 0..<count {
+                let y = 1 - 2 * (Float(i) + 0.5) / Float(count)
+                let angle = Float(result.count) * 2.39996323
+                let r = sqrt(1 - y * y)
+                result.append([r * sin(angle), y, r * cos(angle), radius])
+            }
+        }
+        return result
+    }
+
+    static func seeds(device: MTLDevice) -> MTLBuffer? {
+        let seeds = formSeeds()
+        return device.makeBuffer(bytes: seeds, length: seeds.count * MemoryLayout<SIMD4<Float>>.stride)
+    }
+
+    /// Stands in for the globe map in artwork without one.
+    static func blank(device: MTLDevice) -> MTLTexture? {
+        device.makeTexture(descriptor: .texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
+        ))
+    }
+
+    /// Decodes the file before it returns.
+    static func globe(_ file: String, in directory: URL, loader: MTKTextureLoader) -> MTLTexture? {
+        try? loader.newTexture(URL: directory.appendingPathComponent(file), options: [
+            .SRGB: false, .generateMipmaps: true, .origin: MTKTextureLoader.Origin.topLeft
+        ])
+    }
+
+    static func bind(_ display: SphereDisplay, encoder: MTLRenderCommandEncoder, viewer: SIMD4<Float>,
+                     emission: Float, cut: Float, seeds: MTLBuffer, globe: MTLTexture) {
+        var uniforms = (viewer, SIMD4(emission, cut, SphereMesh.baseHeight, display.effectId),
+                        display.face, display.eyes, SIMD4(display.palette, display.effectPhase), display.layers, display.motion)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
+        encoder.setFragmentBuffer(seeds, offset: 0, index: 1)
+        encoder.setFragmentTexture(globe, index: 4)
+    }
+}
+
 final class SpherePass {
     private let pipeline: MTLRenderPipelineState
     private let masked: MTLRenderPipelineState
@@ -190,10 +236,7 @@ final class SpherePass {
     private func globe(_ file: String?) -> MTLTexture {
         guard let file else { return untextured }
         if let texture = globeMaps[file] { return texture }
-        let url = mapDirectory.appendingPathComponent(file)
-        guard let texture = try? loader.newTexture(URL: url, options: [
-            .SRGB: false, .generateMipmaps: true, .origin: MTKTextureLoader.Origin.topLeft
-        ]) else {
+        guard let texture = DisplayArtwork.globe(file, in: mapDirectory, loader: loader) else {
             assertionFailure("Could not load globe map \(file)")
             return untextured
         }
@@ -201,20 +244,6 @@ final class SpherePass {
         return texture
     }
 
-    /// Three evenly distributed, staggered layers. Index is also the stable shape and hue seed.
-    /// The gold angle prevents stacks of centers at the poles. Generated once, never per frame.
-    private static func formSeeds() -> [SIMD4<Float>] {
-        var result = [SIMD4<Float>]()
-        for (count, radius) in [(42, Float(0.344)), (36, 0.238), (18, 0.313)] {
-            for i in 0..<count {
-                let y = 1 - 2 * (Float(i) + 0.5) / Float(count)
-                let angle = Float(result.count) * 2.39996323
-                let r = sqrt(1 - y * y)
-                result.append([r * sin(angle), y, r * cos(angle), radius])
-            }
-        }
-        return result
-    }
     private let cut: Float
 
     enum Failure: Error { case resources }
@@ -223,9 +252,7 @@ final class SpherePass {
          mapDirectory: URL = Bundle.main.bundleURL) throws {
         self.mapDirectory = mapDirectory
         loader = MTKTextureLoader(device: device)
-        guard let blank = device.makeTexture(descriptor: .texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
-        )) else { throw Failure.resources }
+        guard let blank = DisplayArtwork.blank(device: device) else { throw Failure.resources }
         untextured = blank
         let show = MTLRenderPipelineDescriptor()
         show.label = "Full-power display artwork"
@@ -280,8 +307,7 @@ final class SpherePass {
         surfaceDescriptor.depthCompareFunction = .equal
 
         let mesh = try meshURL.map { try SphereMesh(contentsOf: $0) } ?? SphereMesh(cut: SphereMesh.defaultCut)
-        let seeds = Self.formSeeds()
-        guard let seeds = device.makeBuffer(bytes: seeds, length: seeds.count * MemoryLayout<SIMD4<Float>>.stride),
+        guard let seeds = DisplayArtwork.seeds(device: device),
               let depth = device.makeDepthStencilState(descriptor: depthDescriptor),
               let visibleSurface = device.makeDepthStencilState(descriptor: surfaceDescriptor),
               let vertices = device.makeBuffer(bytes: mesh.points, length: mesh.points.count * MemoryLayout<SIMD4<Float>>.stride),
@@ -298,11 +324,8 @@ final class SpherePass {
 
     private func bindDisplay(_ display: SphereDisplay, encoder: MTLRenderCommandEncoder,
                              viewer: SIMD4<Float>, emission: Float) {
-        var uniforms = (viewer, SIMD4(emission, cut, SphereMesh.baseHeight, display.effectId),
-                        display.face, display.eyes, SIMD4(display.palette, display.effectPhase), display.layers, display.motion)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
-        encoder.setFragmentBuffer(seeds, offset: 0, index: 1)
-        encoder.setFragmentTexture(globe(display.globeMap), index: 4)
+        DisplayArtwork.bind(display, encoder: encoder, viewer: viewer, emission: emission, cut: cut,
+                            seeds: seeds, globe: globe(display.globeMap))
     }
 
     /// Written and sampled on the same serial queue as the building. Only return a
