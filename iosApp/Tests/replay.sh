@@ -19,7 +19,7 @@ if [[ "${1:-}" == --artwork || "${1:-}" == --street || "${1:-}" == --reflections
     xcrun simctl spawn "$simulator" "$out/optical-checks" "$PWD/iosApp/iosApp" "$1"
     exit 0
 fi
-compile -O iosApp/iosApp/{OcclusionLab,SkylinePlacement,SkylinePlacementView,StylePicker,ScanControls,SlideArrow,SkylinePresetStore,TrackingHealth,LandmarkRegistration}.swift \
+compile -O iosApp/iosApp/{OcclusionLab,SkylinePlacement,SkylinePlacementView,StylePicker,DisplayOrb,ScanControls,SlideArrow,SkylinePresetStore,TrackingHealth,LandmarkRegistration}.swift \
     iosApp/Tests/WorldLockChecks.swift -o "$out/world-lock"
 xcrun simctl spawn "$simulator" "$out/world-lock" "$PWD/iosApp/iosApp/Sphere.metal" \
     "$out/first-frame.bgra" "$PWD/fixtures/skyline-replay.json"

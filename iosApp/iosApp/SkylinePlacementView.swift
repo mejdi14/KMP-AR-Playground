@@ -594,11 +594,12 @@ struct SkylinePlacementView<Camera: View>: View {
     }
 
     private var stylePicker: some View {
-        StylePicker(current: placement.style, reducedMotion: reduceMotion || placement.settings.reducedMotion,
-                    choose: { style in
-                        placement.setStyle(style)
-                        closeStylePicker()
-                    }, close: closeStylePicker) { styleOrb($0, playing: $1) }
+        LiveStylePicker(current: placement.style,
+                        reducedMotion: reduceMotion || placement.settings.reducedMotion,
+                        choose: { style in
+                            placement.setStyle(style)
+                            closeStylePicker()
+                        }, close: closeStylePicker)
             // It never shrinks below the screen, so the edges stay covered while it fades.
             .transition(.scale(scale: 1.04).combined(with: .opacity))
             .zIndex(1)
@@ -606,16 +607,6 @@ struct SkylinePlacementView<Camera: View>: View {
 
     private func closeStylePicker() {
         withAnimation(.easeOut(duration: 0.25)) { choosingStyle = false }
-    }
-
-    /// Stands in for the live ball.
-    private func styleOrb(_ style: NightSphereStyle, playing: Bool) -> some View {
-        let hue = Double(style.ordinal) / Double(NightSphereStyle.entries.count)
-        return Circle()
-            .fill(RadialGradient(colors: [Color(hue: hue, saturation: 0.35, brightness: 1),
-                                          Color(hue: hue, saturation: 0.85, brightness: 0.45)],
-                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 80))
-            .opacity(playing ? 1 : 0.7)
     }
 
     /// Without a sphere there is no Change button, so the way back stays on screen.
@@ -796,5 +787,20 @@ enum PlacementAdjustment: String, CaseIterable, Identifiable {
             distanceMeters: self == .distance ? value : current.distanceMeters,
             diameterMeters: self == .diameter ? value : current.diameterMeters
         )
+    }
+}
+
+/// Owns what the balls share for as long as the wheel is on screen, its closing fade included.
+private struct LiveStylePicker: View {
+    let current: NightSphereStyle
+    let reducedMotion: Bool
+    let choose: (NightSphereStyle) -> Void
+    let close: () -> Void
+    @State private var stage = OrbStage()
+
+    var body: some View {
+        StylePicker(current: current, reducedMotion: reducedMotion, choose: choose, close: close) { style, playing in
+            DisplayOrb(style: style, stage: stage, playing: playing, reducedMotion: reducedMotion)
+        }
     }
 }
