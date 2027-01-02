@@ -88,7 +88,7 @@ If glass hides the sphere, turn off **Automatic occlusion** in the locked iPhone
 
 ## Choose an animation
 
-Lock the sphere, then tap the current animation name in the iPhone controls. On Android, open **Display** and tap the current animation name. Selecting another animation starts it from the beginning. Saving a preset remembers the selection.
+On iPhone, place the sphere and choose **Change** in **Clean View**. Scroll the wheel to an animation, then tap its ball or **Choose**. The close button leaves the animation as it was. On Android, open **Display** and tap the current animation name. Selecting another animation starts it from the beginning. Saving a preset remembers the selection.
 
 | Animation | Loop | What to watch for |
 | --- | ---: | --- |
@@ -136,7 +136,7 @@ The [night lighting study](docs/NIGHT_SPILL_STUDY.md) describes the falloff mode
 
 1. Start with the room lights off and the lens close to clean glass. Block nearby reflections with a dark cloth held out of the camera's view. Move the phone slowly until tracking is ready. Choose a stationary, distinct point on the ground that you can find again, such as a path corner, away from moving vehicles, changing signage and reflected indoor lights.
 2. Tap that point, or choose **Skip Scan** and line it up with the center mark, then choose **Place at Center** on iPhone or **Use center** on Android. Estimate how far away it is and set **Distance**, then set **Diameter** and choose **Lock**. The sphere starts at the same apparent size at any distance, with a diameter 0.32 times the distance.
-3. Pan away and come back to the same point. Use **Unlock** to revise the size or distance. **Cancel** while editing restores the prior lock. In iOS **Clean View**, use **Show Controls** at bottom right. On Android, exit **Clean view** with a tap or Back.
+3. Pan away and come back to the same point. Use **Unlock** to revise the size or distance. **Cancel** while editing restores the prior lock. On iPhone, Sphere locks as soon as you place it and the app goes straight to **Clean View**. Choose **Change** there to pick another animation, or touch and hold the camera to bring back the controls, including **Unlock**. On Android, exit **Clean view** with a tap or Back.
 4. Scroll the locked panel to reach calibration controls on iPhone. Open **Building in front** and mark the foreground roof corners in order. Extend the trace past both sides of the sphere's glow. Set the approximate range to that roof, then check the edge against a short sideways step. Use **Done** to hide the editor.
 5. To override automatic lighting, open **Lighting** on iPhone or choose **Façade** or **Pavement** directly on Android. Mark the surface, fit its width and height, estimate its range and choose **Done**. On iPhone, each object casts a ground shadow automatically. On Android, extend a marked **Pavement** area to the sphere's foot for a contact shadow.
 
