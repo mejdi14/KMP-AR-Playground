@@ -596,12 +596,12 @@ struct SkylinePlacementView<Camera: View>: View {
     private var stylePicker: some View {
         LiveStylePicker(current: placement.style,
                         reducedMotion: reduceMotion || placement.settings.reducedMotion,
+                        preview: placement.setStyle,
                         choose: { style in
                             placement.setStyle(style)
                             closeStylePicker()
                         }, close: closeStylePicker)
-            // It never shrinks below the screen, so the edges stay covered while it fades.
-            .transition(.scale(scale: 1.04).combined(with: .opacity))
+            .transition(.opacity)
             .zIndex(1)
     }
 
@@ -794,12 +794,13 @@ enum PlacementAdjustment: String, CaseIterable, Identifiable {
 private struct LiveStylePicker: View {
     let current: NightSphereStyle
     let reducedMotion: Bool
+    let preview: (NightSphereStyle) -> Void
     let choose: (NightSphereStyle) -> Void
     let close: () -> Void
     @State private var stage = OrbStage()
 
     var body: some View {
-        StylePicker(current: current, reducedMotion: reducedMotion, choose: choose, close: close) { style, playing in
+        StylePicker(current: current, reducedMotion: reducedMotion, preview: preview, choose: choose, close: close) { style, playing in
             DisplayOrb(style: style, stage: stage, playing: playing, reducedMotion: reducedMotion)
         }
     }
