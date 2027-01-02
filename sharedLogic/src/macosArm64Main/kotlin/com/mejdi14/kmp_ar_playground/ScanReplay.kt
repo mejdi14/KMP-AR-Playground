@@ -115,7 +115,7 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
         /** Closest refusals kept for each way of looking. */
         const val CLOSEST = 30
         /** These lost to a better outline, so they explain nothing. They are only counted. */
-        val REPLACED = setOf(WallCheck.OVERLAPPED, WallCheck.TOO_MANY, WallCheck.JOINED, WallCheck.STACKED)
+        val REPLACED = setOf(WallCheck.OVERLAPPED, WallCheck.TOO_MANY, WallCheck.JOINED, WallCheck.STACKED, WallCheck.BEHIND_LOWER)
         /** More than a phone shows between a tap and the frame it was aimed at. */
         const val RECENT = 30
     }
