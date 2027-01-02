@@ -156,7 +156,9 @@ class NightSphereExperienceTest {
         with(PlacementParameters) {
             assertNotNull(create(MIN_DISTANCE_METERS, MIN_DIAMETER_METERS, MIN_ELEVATION_OFFSET_METERS))
             assertNotNull(create(MAX_DISTANCE_METERS, MAX_DIAMETER_METERS, MAX_ELEVATION_OFFSET_METERS))
-            assertNull(create(MIN_DISTANCE_METERS - 1.0, 160.0, 0.0))
+            assertNotNull(create(NEARBY_MIN_DISTANCE_METERS, NEARBY_MIN_DIAMETER_METERS, 0.0))
+            assertNull(create(NEARBY_MIN_DISTANCE_METERS - 0.01, 160.0, 0.0))
+            assertNull(create(500.0, NEARBY_MIN_DIAMETER_METERS - 0.01, 0.0))
             assertNull(create(500.0, MAX_DIAMETER_METERS + 1.0, 0.0))
             assertNull(create(500.0, 160.0, MIN_ELEVATION_OFFSET_METERS - 1.0))
         }

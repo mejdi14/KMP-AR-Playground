@@ -12,30 +12,53 @@ internal class FrameClock {
     private var timestamp = 0L
     var receivedNs = 0L
         private set
+    var fresh = false
+        private set
     private var visibleSinceNs: Long? = null
 
     fun invalidate() {
         // Keep the high-water mark to reject a pre-resume/pre-resize image.
         receivedNs = 0L
+        fresh = false
         visibleSinceNs = null
     }
 
+    var decision = "initial"
+        private set
+    var repeats = 0
+        private set
+    var rejects = 0
+        private set
+
     fun accept(stamp: Long, now: Long): Boolean {
-        if (stamp <= 0 || stamp < timestamp) return false
-        if (stamp == timestamp) return receivedNs != 0L && now - receivedNs in 0..FRAME_TIMEOUT_NS
+        fresh = false
+        decision = when {
+            stamp <= 0 -> "no capture"
+            stamp < timestamp -> "out of order"
+            stamp > timestamp -> "new"
+            receivedNs == 0L -> "invalidated"
+            now - receivedNs !in 0..FRAME_TIMEOUT_NS -> "stalled"
+            else -> "repeat"
+        }
+        if (stamp <= timestamp || stamp <= 0) {
+            if (decision == "repeat") repeats++ else rejects++
+            return decision == "repeat"
+        }
         if (now - receivedNs > FRAME_TIMEOUT_NS) visibleSinceNs = null
         timestamp = stamp
         receivedNs = now
+        fresh = true
         return true
     }
 
-    fun visibility(tracked: Boolean): Float {
+    fun visibility(tracked: Boolean, nowNs: Long = receivedNs): Float {
         if (!tracked) {
             visibleSinceNs = null
             return 0f
         }
-        val start = visibleSinceNs ?: receivedNs.also { visibleSinceNs = it }
-        return ((receivedNs - start) / 220_000_000f).coerceIn(0f, 1f)
+        val start = visibleSinceNs ?: nowNs.also { visibleSinceNs = it }
+        val t = ((nowNs - start) / 220_000_000f).coerceIn(0f, 1f)
+        return t * t * (3 - 2 * t)
     }
 }
 
@@ -48,8 +71,16 @@ internal class AndroidSkyline {
     val projection = FloatArray(16)
     val view = FloatArray(16)
     val viewProjection = FloatArray(16)
-    val model = FloatArray(16)
-    val clip = FloatArray(16)
+    class ModelPose {
+        val model = FloatArray(16)
+        val clip = FloatArray(16)
+        val eye = FloatArray(3)
+        var distance = 0f
+    }
+
+    private val primary = ModelPose()
+    val model get() = primary.model
+    val clip get() = primary.clip
     var localCamera: Pose = Pose.IDENTITY
         private set
 
@@ -72,7 +103,8 @@ internal class AndroidSkyline {
     }
 
     /** Face +Z toward the original observer and keep the structure vertical as the phone rolls. */
-    fun position(placement: SpherePlacement) {
+    fun position(placement: SpherePlacement, pose: ModelPose = primary) {
+        val model = pose.model
         val center = placement.center
         val x = placement.origin.xMeters - center.xMeters
         val z = placement.origin.zMeters - center.zMeters
@@ -89,7 +121,14 @@ internal class AndroidSkyline {
         model[13] = center.yMeters.toFloat()
         model[14] = center.zMeters.toFloat()
         model[15] = 1f
-        multiply(viewProjection, model, clip)
+        multiply(viewProjection, model, pose.clip)
+        val dx = localCamera.tx() - model[12]
+        val dy = localCamera.ty() - model[13]
+        val dz = localCamera.tz() - model[14]
+        pose.distance = sqrt(dx * dx + dy * dy + dz * dz)
+        pose.eye[0] = (dx * model[0] + dz * model[2]) / (radius * radius)
+        pose.eye[1] = dy / radius
+        pose.eye[2] = (dx * model[8] + dz * model[10]) / (radius * radius)
     }
 
     val animation = CharacterAnimation(seed = 14)
@@ -99,12 +138,28 @@ internal class AndroidSkyline {
     val wall = ProjectedPatch()
     val road = ProjectedPatch()
     val footprint = ProjectedPatch()
+    var streetNight = 0f
+        private set
+    var streetPower = 0f
+        private set
     val corners = FloatArray(Roofline.MAX_POINTS * 4)
     private var line = Roofline.EMPTY
     private var playbackRevision = -1L
 
-    fun prepare(snapshot: AndroidExperienceSnapshot, seconds: Double, visibility: Float) {
-        position(requireNotNull(snapshot.placement))
+    fun prepare(snapshot: AndroidExperienceSnapshot, seconds: Double, visibility: Float, night: Float = 0f) {
+        // The shell mask, display and street uniforms always share the sphere's frame.
+        val sphere = snapshot.sphere
+        position(sphere ?: SkylineModel.entries.firstNotNullOf { snapshot.placementFor(it) })
+        prepareRoof(snapshot.roofline)
+        if (sphere == null) {
+            animation.pause()
+            uniforms.fill(0f)
+            uniforms[25] = visibility
+            streetNight = 0f
+            streetPower = 0f
+            footprint.inverse.fill(0f)
+            return
+        }
         val a = animation
         a.style = snapshot.style
         a.reducedMotion = snapshot.settings.reducedMotion || snapshot.systemReducedMotion
@@ -130,11 +185,7 @@ internal class AndroidSkyline {
         face[6] = -sy * cr - cy * sp * sr
         face[7] = sy * sr - cy * sp * cr
         face[8] = cy * cp
-        val x = localCamera.tx() - model[12]
-        val y = localCamera.ty() - model[13]
-        val z = localCamera.tz() - model[14]
-        val distance = sqrt(x * x + y * y + z * z)
-        val radius = model[5]
+        val distance = primary.distance
         val power = snapshot.settings.spillStrength.toFloat() * a.emission
         val lighting = (snapshot.facade != null || snapshot.pavement != null) &&
             (snapshot.settings.spillStrength > 0 || snapshot.spillGuide != null)
@@ -144,24 +195,32 @@ internal class AndroidSkyline {
             uniforms[i + 2] = b
             uniforms[i + 3] = w
         }
-        vector(0, (x * model[0] + z * model[2]) / (radius * radius), y / radius,
-            (x * model[8] + z * model[10]) / (radius * radius), visibility)
-        vector(4, a.emission * exp(-0.00012f * distance), SphereMesh.CUT, SphereMesh.BASE_HEIGHT, 0f)
+        vector(0, primary.eye[0], primary.eye[1], primary.eye[2], visibility)
+        vector(4, a.emission * exp(-0.00012f * distance), SphereMesh.CUT, SphereMesh.BASE_HEIGHT, a.style.effectId.toFloat())
         vector(8, a.leftOpen, a.rightOpen, a.arch, a.eyeOpacity)
-        vector(12, a.red, a.green, a.blue, 0f)
+        vector(12, a.red, a.green, a.blue, a.effectPhase)
         vector(16, a.visor, a.streaks, a.forms, a.monochrome)
-        vector(20, a.spinRadians, a.driftSeconds, if (a.reducedMotion) 1f else 0f, 0f)
+        vector(20, a.spinRadians, a.driftSeconds, if (a.reducedMotion) 1f else 0f, a.yawVelocity)
         vector(24, snapshot.settings.bloomStrength.toFloat(), visibility, 1f - exp(-0.00015f * distance), 1f)
         vector(28, a.red * power, a.green * power, a.blue * power, if (lighting) 1f + snapshot.settings.spillStrength.toFloat() else 0f)
         wall.project(snapshot.facade, this, snapshot.spillGuide == SpillSurface.FACADE)
         road.project(snapshot.pavement, this, snapshot.spillGuide == SpillSurface.PAVEMENT)
-        if (snapshot.pavement != null && snapshot.settings.spillStrength > 0) {
+        val street = snapshot.streetLight
+        streetNight = if (visibility > 0f && power > 0f &&
+            night > 0f && street != null && (lighting || street[0] > 0f || street[1] > 0f && street[2] > 0f)
+        ) night else 0f
+        streetPower = if (streetNight > 0f) power else 0f
+        // Both surveyed walls and the ground reconstruct rays from the unturned base plane.
+        if (streetNight > 0f || snapshot.pavement != null && snapshot.settings.spillStrength > 0) {
             footprint.projectFootprint(clip)
         } else {
             footprint.inverse.fill(0f)
         }
-        if (line !== snapshot.roofline) {
-            line = snapshot.roofline
+    }
+
+    private fun prepareRoof(roofline: Roofline) {
+        if (line !== roofline) {
+            line = roofline
             repeat(line.count) {
                 val point = line.vertex(it)!!.position
                 corners[it * 4] = point.xMeters.toFloat()

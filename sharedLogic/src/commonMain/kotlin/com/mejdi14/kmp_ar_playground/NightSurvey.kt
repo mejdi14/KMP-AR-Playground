@@ -35,11 +35,20 @@ internal class LawnEvidence(blocks: Int, private val side: Int) {
      * above video black for color, even when edges can still be recovered below it.
      * Properly exposed rough or neutral ground counts against grass.
      */
-    inline fun observe(block: Int, mean: Double, variance: Double, green: (Int, Int) -> Double) {
-        if (mean !in 20.0..234.0) return
+    inline fun observe(
+        block: Int, mean: Double, variance: Double,
+        noinline refused: ((LawnCheck, Double, Double) -> Unit)? = null, green: (Int, Int) -> Double,
+    ) {
+        if (mean !in 20.0..234.0) {
+            refused?.invoke(LawnCheck.UNLIT, mean, if (mean < 20) 20.0 else 234.0)
+            return
+        }
         usable[block]++
         val rough = .12 * mean
-        if (variance > rough * rough) return
+        if (variance > rough * rough) {
+            refused?.invoke(LawnCheck.ROUGH, variance, rough * rough)
+            return
+        }
 
         // A two-code Cb/Cr bias on gray contributes five, enough to pass a ratio alone.
         val threshold = maxOf(6.0, .17 * mean)
@@ -51,10 +60,16 @@ internal class LawnEvidence(blocks: Int, private val side: Int) {
             if (value > threshold) supporting++
         }
         val taps = (side / 2) * (side / 2)
-        if (sum <= taps * threshold) return
+        if (sum <= taps * threshold) {
+            refused?.invoke(LawnCheck.NOT_GREEN, sum / taps, threshold)
+            return
+        }
         if (mean < 25) {
             // A few saturated pixels cannot establish the color of a dim block.
-            if (supporting < .7 * taps) return
+            if (supporting < .7 * taps) {
+                refused?.invoke(LawnCheck.PATCHY_GREEN, supporting.toDouble() / taps, .7)
+                return
+            }
         } else {
             brightGrass[block]++
         }

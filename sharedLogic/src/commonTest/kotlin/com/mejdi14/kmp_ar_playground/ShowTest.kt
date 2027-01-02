@@ -1,7 +1,10 @@
 package com.mejdi14.kmp_ar_playground
 
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class ShowTest {
@@ -13,9 +16,71 @@ class ShowTest {
     }
 
     private fun CharacterAnimation.values() = listOf(
-        emission, yaw, pitch, roll, arch, leftOpen, rightOpen, eyeOpacity, visor, streaks, forms,
-        spinRadians, driftSeconds, red, green, blue, monochrome,
+        emission, yaw, yawVelocity, pitch, roll, arch, leftOpen, rightOpen, eyeOpacity, visor, streaks, forms,
+        spinRadians, driftSeconds, red, green, blue, monochrome, effectPhase,
     )
+
+    @Test
+    fun artworkLoopsWithoutBlackoutAndHonorsPlaybackControls() {
+        val show = at(29.5)
+        val styles = NightSphereStyle.entries.filter { it.effectId != 0 }
+        assertEquals((1..16).toList(), styles.map { it.effectId }.sorted())
+        assertEquals(2, styles.count { it.globeMap != null })
+        for (style in styles) {
+            show.style = style
+            val start = show.values()
+            assertEquals(0f, show.emission)
+            assertEquals(0f, show.streaks + show.forms + show.visor + show.eyeOpacity)
+            show.update(0.0)
+            show.update(1.0)
+            val first = show.values()
+            show.pause()
+            show.update(4.0)
+            show.resume()
+            show.update(5.0)
+            assertEquals(first, show.values())
+            show.update(6.0)
+            assertNotEquals(first, show.values())
+            show.update(4.0 + style.loopSeconds)
+            assertEquals(1f, show.emission)
+            assertEquals(0f, show.effectPhase)
+            show.update(5.0 + style.loopSeconds)
+            assertEquals(first, show.values())
+            show.reducedMotion = true
+            val still = show.values()
+            show.update(9.0 + style.loopSeconds)
+            assertEquals(still, show.values())
+            show.reducedMotion = false
+            assertNotEquals(still, show.values())
+            show.restart()
+            assertEquals(start, show.values())
+        }
+        show.style = NightSphereStyle.LIGHT_SHOW
+        assertEquals(at(0.0).values(), show.values())
+    }
+
+    @Test
+    fun shutterVelocityMatchesContinuousYawThroughVisorSpinAndReturn() {
+        val show = at(0.0)
+        var previous = show.yaw
+        var maxError = 0f
+        // Central difference independently checks the analytic rate until blackout.
+        val rate = 240
+        for (frame in 1 until 60 * rate) {
+            val current = show.yaw
+            val velocity = show.yawVelocity
+            show.update(frame.toDouble() / rate)
+            maxError = maxOf(maxError, abs((show.yaw - previous) * rate / 2 - velocity))
+            previous = current
+        }
+        assertTrue(maxError < 0.012f, "Maximum rate error $maxError rad/s")
+        assertEquals(0f, at(26.0).yawVelocity, 1e-6f)
+        assertTrue(at(28.0).yawVelocity in 6.9f..7f)
+        assertEquals(0f, at(28.0, reduced = true).yawVelocity)
+        assertEquals(0f, at(31.0).streaks)
+        assertEquals((8 * PI).toFloat(), at(55.0).yaw)
+        assertEquals(1f, at(56.5).arch)
+    }
 
     @Test
     fun posesBeatsAndSpillCues() {

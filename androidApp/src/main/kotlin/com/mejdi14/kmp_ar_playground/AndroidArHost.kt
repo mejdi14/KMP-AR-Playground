@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
 import com.google.ar.core.Session
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.FatalException
@@ -176,7 +177,19 @@ internal class AndroidArHost(
                     }
                     ArCoreApk.InstallStatus.INSTALLED -> {
                         installPending = false
-                        Session(activity).also { session = it }
+                        Session(activity).also {
+                            session = it
+                            // Keep the camera's automatic exposure and native capture rate.
+                            // The display can animate between captures without blocking on the sensor.
+                            val config = it.config
+                            config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                            config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                            if (it.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                                config.depthMode = Config.DepthMode.AUTOMATIC
+                            }
+                            it.configure(config)
+                            experience.setDepthSupported(config.depthMode == Config.DepthMode.AUTOMATIC)
+                        }
                     }
                 }
             }

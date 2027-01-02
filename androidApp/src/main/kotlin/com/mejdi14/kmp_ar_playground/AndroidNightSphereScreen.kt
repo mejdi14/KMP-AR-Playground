@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
 @Composable
@@ -47,6 +49,13 @@ internal fun AndroidNightSphereScreen(
                 AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
                 if (experience.coverCamera) Box(Modifier.fillMaxSize().background(Color.Black))
                 SkylineControls(experience, state, surface, onPrivacy = { showPrivacy = true })
+                val mode by state.diagnostics.mode.collectAsState()
+                if (mode != OcclusionDiagnostics.View.OFF) {
+                    val text by state.diagnostics.report.collectAsState()
+                    Text(text, Modifier.safeDrawingPadding().background(Color(0xB0000000)).padding(5.dp),
+                        color = Color.White, fontSize = 11.sp, lineHeight = 13.sp)
+                    Text("+", Modifier.align(Alignment.Center), color = Color.Yellow)
+                }
             } else {
                 EntryScreen(
                     phase,
@@ -76,9 +85,9 @@ private fun EntryScreen(
         ArEntryPhase.CHECKING_SUPPORT -> "Checking device support…"
         ArEntryPhase.UNSUPPORTED -> "This device cannot run the Night Sphere camera. A supported ARCore device is required."
         ArEntryPhase.SUPPORT_CHECK_FAILED -> "Could not check ARCore support. Check your connection and try again."
-        ArEntryPhase.INTRO -> "Use the live camera to place Night Sphere in your skyline. Tracking uses Google Play Services for AR."
+        ArEntryPhase.INTRO -> "Use the live camera to place Sphere, Unit-01 or Shinji in your skyline. Tracking uses Google Play Services for AR."
         ArEntryPhase.CAMERA_PERMISSION -> "Allow camera access to see the skyline and track its position as you move."
-        ArEntryPhase.CAMERA_RATIONALE -> "Camera access was declined. Night Sphere uses the live view to keep the sphere fixed in the skyline."
+        ArEntryPhase.CAMERA_RATIONALE -> "Camera access was declined. Night Sphere uses the live view to keep your model fixed in the skyline."
         ArEntryPhase.CAMERA_SETTINGS -> "To open the AR camera, allow camera access for Night Sphere in Settings."
         ArEntryPhase.INSTALLING -> "Waiting for Google Play Services for AR…"
         ArEntryPhase.INSTALL_DECLINED -> "Night Sphere needs Google Play Services for AR. Try again when you’re ready to install it."

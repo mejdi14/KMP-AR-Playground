@@ -6,6 +6,7 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.Surface
 import com.google.ar.core.Session
 import com.google.ar.core.exceptions.CameraNotAvailableException
@@ -20,7 +21,19 @@ internal class ArRenderSession(val session: Session, val resumeGeneration: Long)
 /** Called on the GL thread. Recreate GL resources whenever the context is recreated. */
 internal interface AndroidArRenderer {
     fun onSurfaceCreated()
-    fun draw(running: ArRenderSession, viewport: ArViewport)
+    fun draw(running: ArRenderSession, viewport: ArViewport, displayNs: Long)
+}
+
+/** Sample whole refresh intervals. Typical 60, 90 and 120 Hz panels yield 60, 45 and 60 draws/s. */
+internal class DisplayCadence {
+    private var last = 0L
+
+    fun due(now: Long): Boolean {
+        // Allow a little timestamp jitter around 16.67 ms.
+        if (last != 0L && now - last < 15_000_000L) return false
+        last = now
+        return true
+    }
 }
 
 internal class AndroidArSurface(
@@ -34,6 +47,19 @@ internal class AndroidArSurface(
     @Volatile private var rotation = Surface.ROTATION_0
     private var viewport = ArViewport(Surface.ROTATION_0, 0, 0)
     private var failedGeneration: Long? = null
+    private val choreographer = Choreographer.getInstance()
+    private val cadence = DisplayCadence()
+    @Volatile private var displayNs = 0L
+    private val pulse = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (running == null || !isAttachedToWindow) return
+            if (cadence.due(frameTimeNanos)) {
+                displayNs = frameTimeNanos
+                requestRender()
+            }
+            choreographer.postFrameCallback(this)
+        }
+    }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -65,7 +91,7 @@ internal class AndroidArSurface(
                 val displayRotation = rotation
                 if (viewport.rotation != displayRotation) viewport = viewport.copy(rotation = displayRotation)
                 try {
-                    renderer.draw(current, viewport)
+                    renderer.draw(current, viewport, displayNs)
                 } catch (failure: CameraNotAvailableException) {
                     reportFailure(current, failure)
                 } catch (failure: RuntimeException) {
@@ -73,15 +99,18 @@ internal class AndroidArSurface(
                 }
             }
         })
+        renderMode = RENDERMODE_WHEN_DIRTY
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         updateRotation()
         displayManager.registerDisplayListener(displayListener, mainHandler)
+        if (running != null) startPulses()
     }
 
     override fun onDetachedFromWindow() {
+        choreographer.removeFrameCallback(pulse)
         displayManager.unregisterDisplayListener(displayListener)
         super.onDetachedFromWindow()
     }
@@ -90,12 +119,20 @@ internal class AndroidArSurface(
 
     fun resume(session: ArRenderSession) {
         updateRotation()
+        displayNs = 0L
         running = session
         onResume()
+        if (isAttachedToWindow) startPulses()
+    }
+
+    private fun startPulses() {
+        choreographer.removeFrameCallback(pulse)
+        choreographer.postFrameCallback(pulse)
     }
 
     /** onPause waits for the GL thread. The caller can then pause or close ARCore. */
     fun suspendRendering() {
+        choreographer.removeFrameCallback(pulse)
         running = null
         onPause()
     }

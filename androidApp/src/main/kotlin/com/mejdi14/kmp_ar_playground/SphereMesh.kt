@@ -1,24 +1,48 @@
 package com.mejdi14.kmp_ar_playground
 
+import android.content.res.AssetManager
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Same closed profile and material split as SpherePass.swift. XYZW = unit position, plinth flag. */
-internal class SphereMesh {
+/** Same closed profile and material split as SpherePass.swift. XYZW = radius units, material (-1 imported, 0 procedural, 1 plinth). */
+internal class SphereMesh private constructor(val points: FloatArray, val indices: ShortArray) {
     companion object {
-        const val CUT = -0.46f
-        const val BASE_HEIGHT = 0.095f
+        const val CUT = SphereProfile.CUT
+        const val BASE_HEIGHT = SphereProfile.BASE_HEIGHT
         private const val COLUMNS = 160
         private const val ROWS = 56
+
+        private const val FILE = "MputtoSphere.bin"
+
+        fun load(assets: AssetManager): SphereMesh {
+            if (!SphereProfile.USE_IMPORTED_MESH) return SphereMesh()
+            return decode(assets.open(FILE).use { it.readBytes() })
+        }
+
+        // SPH1, vertex and index counts, float4 positions/material, uint16 triangles.
+        fun decode(bytes: ByteArray): SphereMesh {
+            val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            require(data.remaining() >= 12 && data.int == 0x31485053)
+            val vertices = data.int
+            val count = data.int
+            require(vertices in 3..65535 && count > 0 && count % 3 == 0)
+            require(data.remaining().toLong() == 16L * vertices + 2L * count)
+            val points = FloatArray(vertices * 4)
+            data.asFloatBuffer().get(points)
+            data.position(12 + vertices * 16)
+            val indices = ShortArray(count)
+            data.asShortBuffer().get(indices)
+            require(points.all { it.isFinite() } && indices.all { (it.toInt() and 65535) < vertices })
+            return SphereMesh(points, indices)
+        }
     }
 
-    val points = FloatArray((COLUMNS * (ROWS + 7) + 2) * 4)
-    val indices = ShortArray(COLUMNS * (ROWS + 6) * 6)
-
-    init {
+    constructor() : this(FloatArray((COLUMNS * (ROWS + 7) + 2) * 4), ShortArray(COLUMNS * (ROWS + 6) * 6)) {
         var vertex = 0
         var index = 0
         fun triangle(a: Int, b: Int, c: Int) {

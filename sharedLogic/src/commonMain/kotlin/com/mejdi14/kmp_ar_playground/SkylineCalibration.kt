@@ -3,12 +3,17 @@ package com.mejdi14.kmp_ar_playground
 import kotlin.math.sqrt
 
 /** One immutable local-world calibration. A saved calibration must be realigned before rendering. */
-class SkylineCalibration(
+class SkylineCalibration internal constructor(
     val placement: SpherePlacement,
     val roofline: Roofline,
     val facade: SpillRegion?,
     val pavement: SpillRegion?,
+    internal val walls: List<StreetWall>,
+    internal val paneYaw: Double = StreetLight.paneYaw(facade, placement),
 ) {
+    constructor(placement: SpherePlacement, roofline: Roofline, facade: SpillRegion?, pavement: SpillRegion?) :
+        this(placement, roofline, facade, pavement, emptyList())
+
     internal fun canRealign(): Boolean = Basis.from(placement) != null
 
     /** Align the original tap ray, independent of elevation edits, preserving distances and angular sizes. */
@@ -47,6 +52,8 @@ class SkylineCalibration(
             aligned, Roofline.create(roofline.depthMeters, vertices) ?: return null,
             facade?.let { region(it) ?: return null },
             pavement?.let { region(it) ?: return null },
+            walls.map { it.realigned(placement, aligned) ?: return null },
+            paneYaw,
         )
     }
 

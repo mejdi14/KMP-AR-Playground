@@ -190,4 +190,45 @@ class PlacementCameraTest {
         }
         assertNull(sphere.copy(center = zero).adjusted(defaults))
     }
+
+    @Test
+    fun groundTapsStandOnThePointAndRoofsAreRefused() {
+        val eye = WorldPoint.create(3.0, 12.0, -7.0)!!
+        fun tap(dy: Double, dz: Double) = SpherePlacement(
+            eye, WorldPoint.create(eye.xMeters, eye.yMeters + dy, eye.zMeters + dz)!!, defaults,
+        )
+        // Level, above the horizon, and barely below it.
+        for ((dy, dz) in listOf(0.0 to -500.0, 300.0 to -400.0, -5.0 to -499.974999)) {
+            assertNull(tap(dy, dz).onGround())
+        }
+        for ((dy, dz) in listOf(-300.0 to -400.0, -140.0 to -480.0)) {
+            val placed = assertNotNull(tap(dy, dz).onGround())
+            val p = placed.parameters
+            assertEquals(eye.yMeters - SpherePlacement.EYE_HEIGHT_METERS, placed.center.yMeters - p.elevationOffsetMeters, 1e-6)
+            assertEquals(dz / dy, (placed.center.zMeters - eye.zMeters) / -SpherePlacement.EYE_HEIGHT_METERS, 1e-6)
+            assertEquals(defaults.diameterMeters / defaults.distanceMeters, p.diameterMeters / p.distanceMeters, 1e-9)
+            // A larger sphere still stands on the same point.
+            val larger = PlacementParameters.onGround(p.distanceMeters, p.diameterMeters * 1.4)!!
+            val grown = assertNotNull(placed.adjusted(larger))
+            assertEquals(placed.center.yMeters - p.elevationOffsetMeters, grown.center.yMeters - larger.elevationOffsetMeters, 1e-9)
+        }
+    }
+
+    @Test
+    fun aMeasuredFloorKeepsTheModelOnTheTappedPoint() {
+        val eye = WorldPoint.create(3.0, 1.4, -7.0)!!
+        // 45 degrees down from 1.4 m above the floor.
+        val range = 1.4 * sqrt(2.0)
+        val aim = 500.0 / sqrt(2.0)
+        val tap = SpherePlacement(eye, WorldPoint.create(3.0, 1.4 - aim, -7.0 - aim)!!, defaults)
+        val placed = assertNotNull(tap.onFloor(range))
+        val p = placed.parameters
+        assertTrue(p.nearby)
+        assertEquals(0.0, placed.center.yMeters - p.elevationOffsetMeters, 1e-6)
+        assertEquals(-8.4, placed.center.zMeters, 1e-6)
+        assertEquals(defaults.diameterMeters / defaults.distanceMeters, p.diameterMeters / p.distanceMeters, 1e-9)
+        assertNull(tap.onFloor(PlacementParameters.MIN_DISTANCE_METERS))
+        assertNull(tap.onFloor(Double.NaN))
+        assertFalse(assertNotNull(tap.onGround()).parameters.nearby)
+    }
 }

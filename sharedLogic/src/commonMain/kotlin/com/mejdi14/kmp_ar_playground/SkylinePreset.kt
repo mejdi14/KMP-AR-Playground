@@ -1,6 +1,5 @@
 package com.mejdi14.kmp_ar_playground
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -9,6 +8,8 @@ class SkylinePreset internal constructor(
     internal val calibration: SkylineCalibration,
     val style: NightSphereStyle,
     val settings: NightSphereSettings,
+    val pavement: PavementFinish = PavementFinish.DRY,
+    val glass: Boolean = false,
 )
 
 object SkylinePresetCodec {
@@ -20,7 +21,7 @@ object SkylinePresetCodec {
         val tap = scene.placement
         return Json.encodeToString(
             PresetRecord(
-                VERSION, StoredStyle.from(preset.style),
+                VERSION, preset.style,
                 SettingsRecord(preset.settings.bloomStrength, preset.settings.spillStrength, preset.settings.reducedMotion),
                 PlacementRecord(
                     PointRecord.from(tap.origin), PointRecord.from(tap.center), tap.parameters.distanceMeters,
@@ -31,6 +32,7 @@ object SkylinePresetCodec {
                     CornerRecord(PointRecord.from(vertex.origin), PointRecord.from(vertex.position))
                 }),
                 scene.facade?.let(SpillRecord::from), scene.pavement?.let(SpillRecord::from),
+                scene.walls, preset.pavement, preset.glass, scene.paneYaw.takeIf { scene.facade != null },
             ),
         )
     }
@@ -45,7 +47,6 @@ object SkylinePresetCodec {
         }
         if (record.version != VERSION) return null
 
-        val style = record.style.value
         val settings = NightSphereSettings.create(
             record.settings.bloomStrength, record.settings.spillStrength, record.settings.reducedMotion,
         ) ?: return null
@@ -53,34 +54,29 @@ object SkylinePresetCodec {
         val roofline = record.roof.toRoofline() ?: return null
         val facade = record.facade?.let { it.toRegion() ?: return null }
         val pavement = record.pavement?.let { it.toRegion() ?: return null }
-        val scene = SkylineCalibration(placement, roofline, facade, pavement)
-        return if (scene.canRealign()) SkylinePreset(scene, style, settings) else null
+        if (record.walls.size > StreetLight.MAX_WALLS || record.walls.any { !it.valid() }) return null
+        val yaw = record.paneYaw ?: StreetLight.paneYaw(facade, placement)
+        if (kotlin.math.abs(yaw) > kotlin.math.PI / 2 || (facade == null && yaw != 0.0)) return null
+        val scene = SkylineCalibration(placement, roofline, facade, pavement, record.walls, yaw)
+        return if (scene.canRealign()) SkylinePreset(scene, record.style, settings, record.finish, record.glass) else null
     }
 }
 
 @Serializable
 private data class PresetRecord(
     val version: Int,
-    val style: StoredStyle,
+    val style: NightSphereStyle,
     val settings: SettingsRecord,
     val placement: PlacementRecord,
     val roof: RoofRecord,
     val facade: SpillRecord?,
     val pavement: SpillRecord?,
+    // Absent in older version 1 presets and omitted for an empty scan.
+    val walls: List<StreetWall> = emptyList(),
+    val finish: PavementFinish = PavementFinish.DRY,
+    val glass: Boolean = false,
+    val paneYaw: Double? = null,
 )
-
-@Serializable
-private enum class StoredStyle(val value: NightSphereStyle) {
-    @SerialName("blue-character") BLUE(NightSphereStyle.BLUE_CHARACTER),
-    @SerialName("light-show") SHOW(NightSphereStyle.LIGHT_SHOW);
-
-    companion object {
-        fun from(style: NightSphereStyle): StoredStyle = when (style) {
-            NightSphereStyle.BLUE_CHARACTER -> BLUE
-            NightSphereStyle.LIGHT_SHOW -> SHOW
-        }
-    }
-}
 
 @Serializable
 private data class SettingsRecord(val bloomStrength: Double, val spillStrength: Double, val reducedMotion: Boolean)

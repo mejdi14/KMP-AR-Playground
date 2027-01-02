@@ -21,33 +21,33 @@ class CharacterAnimation(seed: Int) {
         val home = 0.32
         arrayOf(
             Pose(0.00, home, 0.090, 0.035),
-            Pose(0.98, home, 0.090, 0.035),
-            Pose(1.13, home + 0.045, 0.067, 0.055), // dip before the dart
-            Pose(1.39, left - 0.04, high, -0.095),
-            Pose(1.54, left, high, -0.080),
+            Pose(0.88, home, 0.090, 0.035),
+            Pose(1.075, home + 0.052, 0.067, 0.055), // dip before the dart
+            Pose(1.445, left - 0.02, high, -0.090),
+            Pose(1.56, left, high, -0.080),
             Pose(2.12, left, high, -0.080),
-            Pose(2.24, left + 0.13, high - 0.04, -0.064),
-            Pose(2.64, left + 0.13, high - 0.04, -0.064),
+            Pose(2.27, left + 0.14, high - 0.04, -0.064),
+            Pose(2.58, left + 0.14, high - 0.04, -0.064),
             Pose(2.98, 0.00, 0.085, 0.000),
             Pose(3.43, 0.00, 0.133, 0.000),
             Pose(3.92, 0.00, 0.085, 0.000),
-            Pose(4.44, 0.00, 0.085, 0.000),
-            Pose(4.60, -0.06, 0.070, -0.031),
-            Pose(4.92, 0.64, 0.175, 0.123),
+            Pose(4.36, 0.00, 0.085, 0.000),
+            Pose(4.55, -0.06, 0.070, -0.031),
+            Pose(4.97, 0.64, 0.175, 0.123),
             Pose(5.52, 0.64, 0.175, 0.123),
-            Pose(5.70, 0.55, 0.130, 0.086),
-            Pose(6.23, far, 0.105, 0.014),
+            Pose(5.74, 0.55, 0.130, 0.086),
+            Pose(6.33, far, 0.105, 0.014),
             Pose(6.92, far, 0.105, 0.014),
             Pose(7.21, far - 0.14, 0.205, 0.055),
-            Pose(7.51, far - 0.14, 0.205, 0.055),
-            Pose(8.13, -0.08, 0.080, -0.028),
-            Pose(8.36, 0.00, 0.085, 0.000),
+            Pose(7.43, far - 0.14, 0.205, 0.055),
+            Pose(8.23, -0.08, 0.080, -0.028),
+            Pose(8.48, 0.00, 0.085, 0.000),
             Pose(8.96, 0.00, 0.085, 0.000),
-            Pose(9.42, curious, 0.156, -0.142),
-            Pose(9.98, curious, 0.156, -0.142),
-            Pose(10.13, curious + 0.17, high, -0.107),
-            Pose(10.64, curious + 0.17, high, -0.107),
-            Pose(11.25, home + 0.03, 0.097, 0.047),
+            Pose(9.50, curious, 0.156, -0.142),
+            Pose(9.91, curious, 0.156, -0.142),
+            Pose(10.15, curious + 0.17, high, -0.107),
+            Pose(10.58, curious + 0.17, high, -0.107),
+            Pose(11.27, home + 0.03, 0.097, 0.047),
             Pose(11.46, home, 0.090, 0.035),
             Pose(12.00, home, 0.090, 0.035),
         )
@@ -82,6 +82,12 @@ class CharacterAnimation(seed: Int) {
         Pose(25.50, -0.42, 0.13, -0.19),
         Pose(26.00, -0.61, 0.12, -0.11),
         Pose(26.74, -0.61, 0.07, 0.00),
+        Pose(30.82, -0.61, 0.07, 0.00),
+        Pose(32.50, 0.00, 0.085, 0.00), // center behind the forms
+        Pose(55.98, 0.00, 0.085, 0.00),
+        Pose(56.43, 0.00, 0.133, 0.00),
+        Pose(56.92, 0.00, 0.085, 0.00),
+        Pose(60.00, 0.00, 0.085, 0.00),
     )
 
     var style = NightSphereStyle.BLUE_CHARACTER
@@ -111,6 +117,8 @@ class CharacterAnimation(seed: Int) {
         private set
     var driftSeconds = 0f
         private set
+    var effectPhase = 0f
+        private set
     var monochrome = 0f
         private set
     var red = 0f
@@ -126,6 +134,10 @@ class CharacterAnimation(seed: Int) {
         private set
     var yaw = 0f
         private set
+    // Signed radians per second for a synthetic shutter. Never estimate from the
+    // previous frame, which may have been dropped, delayed or paused.
+    private var angularRate = 0f
+    val yawVelocity: Float get() = if (paused || reducedMotion) 0f else angularRate
     var pitch = 0f
         private set
     var roll = 0f
@@ -175,53 +187,143 @@ class CharacterAnimation(seed: Int) {
 
     private fun sample() {
         val show = style == NightSphereStyle.LIGHT_SHOW
-        val time = if (show) elapsedSeconds % 60.0 else elapsedSeconds
+        val time = if (show) elapsedSeconds % style.loopSeconds else elapsedSeconds
         emission = (ease(time, 0.0, 0.48) * (if (show) 1 - ease(time, 58.55, 59.95) else 1.0)).toFloat()
+        if (style.effectId != 0) {
+            sampleArtwork(if (reducedMotion) 0.0 else elapsedSeconds % style.loopSeconds)
+            return
+        }
+        effectPhase = 0f
         sampleLights(if (show) time else 0.0)
 
-        // Join the opening on a hold. Return on a front-facing hold for a final smile.
-        val helmet = show && time >= 8.96 && time < 40.0
-        val track = if (helmet) visorPoses else poses
-        val t = when {
-            helmet -> time.coerceAtMost(track.last().time)
-            show && time >= 40 -> (time - 53.0).coerceIn(2.98, 4.44)
-            else -> time % poses.last().time
-        }
-        var i = 1
-        while (track[i].time < t) i++
+        // Join on a hold. Keep one continuous phase through the returning smile.
+        val track = if (show && time >= visorPoses.first().time) visorPoses else poses
+        val t = if (show) time else time % poses.last().time
+        val i = segment(track, t)
         val a = track[i - 1]
         val b = track[i]
         val f = ease(t, a.time, b.time)
         yaw = (a.yaw + (b.yaw - a.yaw) * f).toFloat()
+        angularRate = ((b.yaw - a.yaw) * easeRate(t, a.time, b.time)).toFloat()
+        sampleSpin(if (show) time else 0.0)
         pitch = (a.pitch + (b.pitch - a.pitch) * f + 0.009 * sin(t * PI / 2)).toFloat()
-        roll = (a.roll + (b.roll - a.roll) * f).toFloat()
+        // Let the tilt follow the gaze by about one frame at 24 Hz, including
+        // across a key boundary. Both ends of the loop are stationary holds.
+        val follow = t - 0.045
+        val j = segment(track, follow)
+        val from = track[j - 1]
+        val to = track[j]
+        roll = (from.roll + (to.roll - from.roll) * ease(follow, from.time, to.time)).toFloat()
 
         val happy = ease(t, 3.04, 3.30) - ease(t, 3.68, 3.97) +
-            ease(t, 15.58, 15.93) - ease(t, 16.56, 16.89)
+            ease(t, 15.58, 15.93) - ease(t, 16.56, 16.89) +
+            ease(t, 56.04, 56.30) - ease(t, 56.68, 56.97)
         val squint = ease(t, 4.77, 5.06) - ease(t, 5.52, 5.91) +
             ease(t, 12.96, 13.42) - ease(t, 14.28, 14.66) +
             ease(t, 24.27, 24.74) - ease(t, 25.71, 26.11)
         arch = happy.toFloat()
         leftOpen = (ease(time, 0.09, 0.39) * (1 - 0.72 * squint - happy) *
-            (1 - blink(t, 1.46) - blink(t, 8.79) - blink(t, 10.71) - blink(t, 20.48) - blink(t, 23.00))).toFloat()
+            (1 - blink(t, 1.53) - blink(t, 8.86) - blink(t, 10.78) - blink(t, 20.55) - blink(t, 23.07))).toFloat()
         rightOpen = (ease(time, 0.13, 0.45) * (1 - 0.61 * squint - happy) *
-            (1 - blink(t, 1.49) - blink(t, 8.76) - blink(t, 10.75) - blink(t, 20.51) - blink(t, 23.03))).toFloat()
+            (1 - blink(t, 1.56) - blink(t, 8.83) - blink(t, 10.82) - blink(t, 20.58) - blink(t, 23.10))).toFloat()
         if (reducedMotion) {
             yaw *= 0.09f
             pitch = 0.08f
             roll = 0f
-        } else if (helmet) {
-            yaw += spinRadians
         }
+    }
+
+    // The full-surface pieces use a single periodic angle, independent of the
+    // opening fade. Spill and the plinth follow the artwork even when paused.
+    private fun sampleArtwork(t: Double) {
+        val phase = 2 * PI * t / style.loopSeconds
+        effectPhase = phase.toFloat()
+        eyeOpacity = 0f
+        visor = 0f
+        streaks = 0f
+        forms = 0f
+        monochrome = 0f
+        driftSeconds = 0f
+        spinRadians = 0f
+        yaw = 0f
+        angularRate = 0f
+        pitch = 0f
+        roll = 0f
+        arch = 0f
+        leftOpen = 1f
+        rightOpen = 1f
+
+        val wave = sin(phase).toFloat()
+        when (style) {
+            NightSphereStyle.AURORA -> spill(0.06f, 0.41f + 0.13f * wave, 0.46f - 0.10f * wave)
+            NightSphereStyle.SOLAR_FLARE -> spill(0.94f, 0.23f + 0.08f * wave, 0.022f)
+            NightSphereStyle.NEON_TUNNEL -> spill(0.30f + 0.15f * wave, 0.18f - 0.09f * wave, 0.79f)
+            NightSphereStyle.PRISM_BLOOM -> spill(0.65f, 0.19f + 0.07f * wave, 0.49f - 0.19f * wave)
+            NightSphereStyle.SUNSET_FOX -> {
+                val peek = ease(t, 1.12, 1.65) - ease(t, 2.73, 3.48)
+                val turn = ease(t, 4.12, 4.89) - ease(t, 6.35, 7.24)
+                val laugh = ease(t, 8.04, 8.52) - ease(t, 9.54, 10.1)
+                yaw = (0.46 * peek - 0.53 * turn + 0.045 * wave).toFloat()
+                pitch = (0.22 + 0.11 * peek + 0.07 * turn + 0.04 * laugh + 0.018 * sin(phase * 3)).toFloat()
+                roll = (0.13 * peek - 0.15 * turn + 0.065 * laugh).toFloat()
+                leftOpen = (1 - blink(t, 2.67) - blink(t, 5.48) - laugh).toFloat()
+                rightOpen = (1 - blink(t, 2.70) - laugh).toFloat()
+                arch = laugh.toFloat()
+                spill(0.91f, 0.33f + 0.04f * wave, 0.053f)
+            }
+            NightSphereStyle.COLOR_FALLS -> spill(0.66f, 0.21f - 0.11f * wave, 0.54f + 0.22f * wave)
+            NightSphereStyle.GOLDEN_TIDE -> spill(0.68f + 0.13f * wave, 0.34f + 0.08f * wave, 0.064f)
+            NightSphereStyle.LIQUID_BALLET -> spill(0.53f + 0.23f * wave, 0.26f, 0.6f - 0.23f * wave)
+            NightSphereStyle.SILK_CURRENT -> spill(0.45f + 0.25f * wave, 0.26f - 0.1f * wave, 0.64f)
+            NightSphereStyle.SIGNAL_GLOBE -> spill(0.025f, 0.55f + 0.12f * wave, 0.38f)
+            NightSphereStyle.MOON -> spill(0.38f + 0.1f * wave, 0.41f + 0.1f * wave, 0.53f + 0.09f * wave)
+            NightSphereStyle.EARTH -> spill(0.14f, 0.32f + 0.07f * wave, 0.63f)
+            NightSphereStyle.AQUARIUM -> spill(0.045f, 0.34f + 0.08f * wave, 0.71f)
+            NightSphereStyle.BASKETBALL -> spill(0.76f, 0.149f + 0.018f * wave, 0.025f)
+            NightSphereStyle.COSMIC_EYE, NightSphereStyle.GIANT_EYE -> {
+                // Look left, scan across the skyline, then glance up and settle.
+                yaw = (-0.48 * ease(t, 1.1, 1.62) + 0.93 * ease(t, 3.18, 3.92) -
+                    0.45 * ease(t, 6.05, 6.72)).toFloat()
+                angularRate = (-0.48 * easeRate(t, 1.1, 1.62) + 0.93 * easeRate(t, 3.18, 3.92) -
+                    0.45 * easeRate(t, 6.05, 6.72)).toFloat()
+                pitch = (0.18 + 0.22 * (ease(t, 6.05, 6.72) - ease(t, 7.7, 8.19))).toFloat()
+                leftOpen = (1 - blink(t, 2.85) - blink(t, 8.7)).toFloat()
+                rightOpen = leftOpen
+                if (style == NightSphereStyle.GIANT_EYE) {
+                    spill(0.25f + 0.31f * leftOpen, 0.12f + 0.51f * leftOpen, 0.12f + 0.54f * leftOpen)
+                } else {
+                    spill(0.21f + 0.25f * leftOpen, 0.08f + 0.55f * leftOpen, 0.52f + 0.32f * leftOpen)
+                }
+            }
+            else -> error("Missing display artwork for $style")
+        }
+    }
+
+    private fun spill(r: Float, g: Float, b: Float) {
+        red = r
+        green = g
+        blue = b
+    }
+
+    // Four turns. Brake under the forms, keeping yaw unwrapped until blackout.
+    private fun sampleSpin(t: Double) {
+        val start = 26.0
+        val brake = 30.18
+        if (reducedMotion || t <= start) {
+            spinRadians = 0f
+            return
+        }
+        val rise = 1.8
+        val fall = 0.64
+        val speed = 8 * PI / (brake - start + (fall - rise) / 2)
+        spinRadians = (speed * (rampArea(t - start, rise) - rampArea(t - brake, fall))).toFloat()
+        yaw += spinRadians
+        angularRate += (speed * (ramp((t - start) / rise) - ramp((t - brake) / fall))).toFloat()
     }
 
     private fun sampleLights(t: Double) {
         eyeOpacity = (1 - ease(t, 30.2, 31.0) + ease(t, 54.45, 55.1)).toFloat()
         visor = (ease(t, 9.0, 10.15) - ease(t, 30.2, 31.0)).toFloat()
-        // Once fully streaked the longitudinal speed keeps rising but is bounded
-        // to keep large details readable even at 24 Hz. No spin under Reduce Motion.
-        val run = (t - 26.0).coerceIn(0.0, 4.2)
-        spinRadians = if (reducedMotion) 0f else (3.4 * run * run / (1 + 0.39 * run)).toFloat()
         streaks = if (reducedMotion) 0f else
             (ease(t, 26.36, 27.06) - ease(t, 30.2, 31.0)).toFloat()
         forms = (ease(t, if (reducedMotion) 27.1 else 28.9, 30.18) - ease(t, 53.0, 55.0)).toFloat()
@@ -244,11 +346,37 @@ class CharacterAnimation(seed: Int) {
             purple.blue * violet.toFloat() + orange.blue * amber.toFloat()
     }
 
-    private fun blink(t: Double, start: Double) =
-        ease(t, start, start + 0.07) - ease(t, start + 0.11, start + 0.25)
+    private fun segment(track: Array<Pose>, t: Double): Int {
+        var i = 1
+        while (track[i].time < t) i++
+        return i
+    }
 
-    private fun ease(t: Double, start: Double, end: Double): Double {
-        val f = ((t - start) / (end - start)).coerceIn(0.0, 1.0)
+    private fun blink(t: Double, closed: Double) =
+        ease(t, closed - 0.11, closed) - ease(t, closed + 0.045, closed + 0.235)
+
+    private fun ramp(x: Double): Double {
+        val f = x.coerceIn(0.0, 1.0)
         return f * f * (3 - 2 * f)
+    }
+
+    // Integral of the smoothstep velocity ramp, including constant speed after it.
+    private fun rampArea(t: Double, duration: Double): Double {
+        if (t <= 0.0) return 0.0
+        if (t >= duration) return t - 0.5 * duration
+        val f = t / duration
+        return t * f * f * (1 - 0.5 * f)
+    }
+
+    // Three equal parts of acceleration, cruise and braking. Zero velocity and
+    // acceleration at each hold, with the same peak speed as cubic smoothstep.
+    private fun ease(t: Double, start: Double, end: Double): Double {
+        val f = (t - start) / (end - start)
+        return if (f < 0.5) 1.5 * rampArea(f, 1.0 / 3.0) else 1 - 1.5 * rampArea(1 - f, 1.0 / 3.0)
+    }
+
+    private fun easeRate(t: Double, start: Double, end: Double): Double {
+        val f = (t - start) / (end - start)
+        return 1.5 * ramp(3 * minOf(f, 1 - f)) / (end - start)
     }
 }

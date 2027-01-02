@@ -15,6 +15,7 @@ dependencies {
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.arcore)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
@@ -22,11 +23,19 @@ dependencies {
     implementation(libs.compose.uiToolingPreview)
     debugImplementation(libs.compose.uiTooling)
     testImplementation(kotlin("test-junit"))
-    testImplementation(libs.kotlinx.serialization.json)
 }
+
+// Include the original GLB without copying the USDZ or previews into the APK.
+val skylineAssets = tasks.register<Sync>("skylineAssets") {
+    from(rootProject.file("art/shinji/meshy-v2/ar/Shinji-AR.glb"))
+    from(rootProject.file("iosApp/iosApp/Models")) { exclude("Unit01.bin") }
+    into(layout.buildDirectory.dir("generated/skylineAssets"))
+}
+tasks.named("preBuild") { dependsOn(skylineAssets) }
 
 android {
     sourceSets["main"].assets.directories.add(rootProject.file("shaders").absolutePath)
+    sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/skylineAssets").get().asFile.absolutePath)
     namespace = "com.mejdi14.kmp_ar_playground"
     compileSdk {
         version = release(libs.versions.android.compileSdk.get().toInt()) {
@@ -66,9 +75,17 @@ android {
 
 tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("fixtures/skyline-replay.json"))
-    val scan = rootProject.file("shaders/Scan.h")
-    inputs.file(scan)
-    systemProperty("skyline.scanShader", scan.absolutePath)
+    val shaders = rootProject.file("shaders")
+    val sphere = rootProject.file("iosApp/iosApp/Models/MputtoSphere.bin")
+    val shinji = rootProject.file("art/shinji/meshy-v2/ar/Shinji-AR.glb")
+    val unit = file("src/main/assets/Unit01.glb")
+    inputs.files(shinji, unit)
+    systemProperty("skyline.shinji", shinji.absolutePath)
+    systemProperty("skyline.unit", unit.absolutePath)
+    inputs.file(sphere)
+    systemProperty("skyline.sphere", sphere.absolutePath)
+    inputs.dir(shaders)
+    systemProperty("skyline.shaders", shaders.absolutePath)
     val folder = if (name == "testDebugUnitTest") "skyline-replay" else "skyline-replay-$name"
     val replay = layout.buildDirectory.dir(folder)
     outputs.dir(replay)

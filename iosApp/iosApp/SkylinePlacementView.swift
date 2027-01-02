@@ -14,6 +14,7 @@ struct SkylinePlacementView<Camera: View>: View {
     private enum PresetConfirmation { case replace, delete }
 
     var controlsAvailable = true
+    var lab: OcclusionLab?
     var trackingGuidance: String?
     var recalibrate: (() -> Void)?
     let placeAtCenter: () -> Void
@@ -60,7 +61,6 @@ struct SkylinePlacementView<Camera: View>: View {
             editingSlider = false
             rejectedAdjustment = false
             presetConfirmation = nil
-            if mode == .locked && placement.scanPhase == .revealing { cleanView = true }
             if mode != .locked && mode != .recovering { cleanView = false }
         }
         .onChange(of: controlsAvailable) { _, available in
@@ -74,16 +74,16 @@ struct SkylinePlacementView<Camera: View>: View {
         }
         .onChange(of: placement.roof.editing) { _, _ in draftDepth = nil }
         .onChange(of: recalibrate != nil) { _, _ in confirmingReset = false }
-        .confirmationDialog(recalibrate == nil ? "Reset placement?" : "Recalibrate tracking?",
+        .confirmationDialog(recalibrate == nil ? "Reset all models?" : "Recalibrate tracking?",
                             isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button(recalibrate == nil ? "Reset Placement" : "Recalibrate", role: .destructive) {
+            Button(recalibrate == nil ? "Reset All" : "Recalibrate", role: .destructive) {
                 cleanView = false
                 if let recalibrate { recalibrate() } else { placement.reset() }
             }
             .accessibilityIdentifier("placement.confirmReset")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(recalibrate == nil ? "This removes your current placement so you can choose a new landmark."
+            Text(recalibrate == nil ? "This removes all models so you can choose a new landmark."
                  : "This restarts tracking and removes any current placement. Choose your landmark again.")
         }
         .alert(presetConfirmation == .replace ? "Replace saved preset?" : "Delete saved preset?",
@@ -99,35 +99,51 @@ struct SkylinePlacementView<Camera: View>: View {
         }
     }
 
-    private func scanControls(_ phase: ScanPhase) -> some View {
-        VStack {
-            VStack(spacing: 8) {
-                if phase == .mapping {
-                    Text("Mapping skyline    \(placement.scanPercent)%").monospacedDigit()
-                    ProgressView(value: Double(placement.scanPercent), total: 100).frame(width: 185)
-                } else if phase == .weak {
-                    Text("Frame more lit roof edges and hold steady, or place manually.")
-                        .multilineTextAlignment(.center)
-                } else if phase == .revealing {
-                    Label("Position locked", systemImage: "checkmark").foregroundStyle(.mint)
-                } else {
-                    Text("Tap a location")
-                }
-            }
-            .font(.headline).tint(.white).padding(14).background(.black.opacity(0.55), in: Capsule())
-            Spacer()
-            if phase != .revealing {
-                HStack(spacing: 18) {
-                    Button("Rescan", action: placement.rescan)
-                    Button("Manual", action: placement.manual)
-                    if placement.presetStatus == .available {
-                        Button("Restore", action: placement.beginRestoringPreset)
+    private func scanControls(_ phase: BlueprintPhase) -> some View {
+        ScanControls(phase: phase, report: placement.scanReport, missedGround: placement.missedGround,
+                     canRestore: placement.presetStatus == .available, recording: placement.recording,
+                     correctFloor: placement.correctFloor, placeHere: { placement.takeOffer(seconds: CACurrentMediaTime()) },
+                     placeAtCenter: placeAtCenter, rescan: placement.rescan, skip: placement.manual,
+                     restore: placement.beginRestoringPreset) { modelPicker }
+    }
+
+    @ViewBuilder private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if placement.mode == .adjusting || placement.addingModel {
+                Text(placement.model.title).font(.subheadline.bold())
+            } else {
+                Picker("Model", selection: $placement.model) {
+                    ForEach(SkylineModel.allCases, id: \.self) { model in
+                        let missing = placement.mode == .locked && placement.instances[model] == nil
+                        Text(missing ? "Add \(model.title)" : model.title).tag(model)
                     }
                 }
-                .buttonStyle(.bordered).background(.black.opacity(0.66), in: Capsule())
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("placement.model")
+            }
+            if placement.model == .unit01 {
+                Picker("Pose", selection: $placement.pose) {
+                    ForEach(FigurePose.allCases, id: \.self) { pose in
+                        Text(pose.rawValue.capitalized).tag(pose)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("placement.pose")
+            }
+            if placement.model == .unit01 || placement.instances[.unit01] != nil, let credit = SkylineModel.unit01.credit {
+                Text(credit).font(.caption2).foregroundStyle(.white.opacity(0.84))
+            }
+            ForEach(SkylineModel.allCases.filter { placement.failedModels.contains($0) }, id: \.self) { failed in
+                HStack {
+                    Text("Couldn’t load \(failed.title).").font(.caption)
+                    Button("Retry") {
+                        placement.retryModel(failed)
+                        if placement.instances[failed] == nil { placement.model = failed }
+                    }
+                    .disabled(placement.instances[failed] == nil && (placement.mode == .adjusting || placement.addingModel))
+                }
             }
         }
-        .foregroundStyle(.white).padding()
     }
 
     private var controls: some View {
@@ -189,18 +205,32 @@ struct SkylinePlacementView<Camera: View>: View {
     @ViewBuilder private var modeControls: some View {
         switch placement.mode {
         case .aiming:
-            heading("Aim at the skyline", icon: "viewfinder")
-            guidance("Tap a landmark or place at the center mark.")
-            secondary("Scan skyline", id: "scan", action: placement.rescan)
+            heading("Aim at the ground", icon: "viewfinder")
+            guidance(placement.missedGround ? "There’s no ground there. Tap lower, on the ground or floor."
+                     : "Tap the ground where it should stand, or place at the center mark.")
+            modelPicker
             primary("Place at Center", icon: "plus", id: "center", action: placeAtCenter)
-            presetActions
+            if placement.addingModel {
+                secondary("Cancel", id: "cancel", action: placement.cancel)
+                    .accessibilityHint("Returns to the previously locked model.")
+            } else {
+                Button("Scan the Buildings", action: placement.rescan)
+                    .accessibilityIdentifier("placement.scan")
+                if placement.hasPresetStore { scanRecording }
+                presetActions
+            }
         case .adjusting:
             heading("Adjust placement", icon: "slider.horizontal.3")
-            ForEach(PlacementAdjustment.allCases) { field in
+            guidance("Drag to move along the ground. Twist with two fingers to turn.")
+            modelPicker
+            turnSlider
+            // Drag to move it over a measured floor. Changing only the distance would lift it off.
+            ForEach(placement.nearby ? [PlacementAdjustment.diameter] : PlacementAdjustment.allCases) { field in
                 slider(field)
             }
+            realSize
             if rejectedAdjustment && !editingSlider {
-                guidance("Try a greater distance or a smaller diameter.")
+                guidance("Try a greater distance or a smaller model.")
             }
         case .locked:
             if placement.roof.editing {
@@ -213,9 +243,12 @@ struct SkylinePlacementView<Camera: View>: View {
         case .recovering:
             heading("Tracking paused", icon: "viewfinder")
             guidance(trackingGuidance ?? "Hold steady and return to your last view.")
+            if placement.addingModel {
+                secondary("Cancel", id: "cancel", action: placement.cancel)
+            }
             if recalibrate != nil {
                 recalibrationButton
-            } else if placement.parameters != nil {
+            } else if !placement.instances.isEmpty {
                 resetButton
             }
         default:
@@ -225,12 +258,22 @@ struct SkylinePlacementView<Camera: View>: View {
         }
     }
 
+    private var scanRecording: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Record scans", isOn: $placement.recordScans)
+                .accessibilityIdentifier("placement.recordScans")
+            Text(placement.recordingProblem ?? "Recordings keep camera images on this iPhone. Only the newest five stay.")
+                .font(.caption).foregroundStyle(.white.opacity(0.84))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var alignmentControls: some View {
         Group {
             heading(placement.restoringPreset ? "Restore saved preset" : "Align landmark", icon: "scope")
             guidance(placement.alignmentFailed ? "That direction can’t be aligned. Try a point near the horizon." :
-                     placement.restoringPreset ? "Return to the spot where you placed the sphere. Tap the original landmark to restore and lock." :
-                     "Tap the original skyline landmark. Your height adjustment, roof and lighting will move with it.")
+                     placement.restoringPreset ? "Return to the spot where you placed the model. Tap the original landmark to restore and lock." :
+                     "Tap the original skyline landmark. The building in front and lighting will move with it.")
             primary("Use Center", icon: "scope", id: "align.center", action: placeAtCenter)
             secondary("Cancel", id: "align.cancel") { placement.setAligning(false) }
         }
@@ -238,22 +281,39 @@ struct SkylinePlacementView<Camera: View>: View {
 
     @ViewBuilder private var lockedActions: some View {
         heading("Placement locked", icon: "lock.fill")
+        modelPicker
         primary("Clean View", icon: "eye", id: "cleanView") { cleanView = true }
         playback
         pairedActions {
             secondary("Unlock", id: "unlock", action: placement.beginAdjusting)
-                .accessibilityHint("Lets you edit the size, distance and elevation.")
+                .accessibilityHint("Lets you move, turn and resize it.")
         } secondary: {
             resetButton
         }
-        pairedActions {
-            secondary("Roofline", id: "roof") { placement.editRoof(true) }
-        } secondary: {
-            secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+        if placement.instances.count > 1 {
+            Button("Remove \(placement.model.title)", role: .destructive, action: placement.removeSelectedModel)
+                .accessibilityIdentifier("placement.remove")
         }
-        secondary("Realign Landmark", id: "align") { placement.setAligning(true) }
-            .accessibilityHint("Turns off automatic correction so you can tap your original landmark again.")
-        presetActions
+        pairedActions {
+            secondary("Building in Front", id: "roof") { placement.editRoof(true) }
+        } secondary: {
+            if placement.model == .sphere {
+                secondary("Lighting", id: "lighting") { placement.editLighting(.facade) }
+            }
+        }
+        if placement.occlusionAvailable {
+            Toggle("Automatic occlusion", isOn: $placement.automaticOcclusion)
+                .accessibilityIdentifier("placement.occlusion")
+                .accessibilityHint("Turn off if reflections or glass hide the model.")
+        }
+        if let lab {
+            OcclusionControls(lab: lab, automatic: $placement.automaticOcclusion)
+        }
+        if placement.instances.count == 1 {
+            secondary("Realign Landmark", id: "align") { placement.setAligning(true) }
+                .accessibilityHint("Turns off automatic correction so you can tap your original landmark again.")
+            presetActions
+        }
         Toggle("Landmark correction · Beta", isOn: Binding(
             get: { placement.correctionEnabled }, set: placement.setCorrection))
             .accessibilityIdentifier("placement.correction")
@@ -264,9 +324,22 @@ struct SkylinePlacementView<Camera: View>: View {
     }
 
     @ViewBuilder private var playback: some View {
+        Picker("Graphics", selection: $placement.graphics) {
+            ForEach(SkylinePlacement.Graphics.allCases, id: \.self) { quality in
+                Text(quality.rawValue.capitalized).tag(quality)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("placement.playback.graphics")
+        // Only the sphere is a display.
+        if placement.model == .sphere { display }
+    }
+
+    @ViewBuilder private var display: some View {
         Picker("Display", selection: Binding(get: { placement.style }, set: placement.setStyle)) {
-            Text("Blue Character").tag(NightSphereStyle.blueCharacter)
-            Text("Light Show · 1 min").tag(NightSphereStyle.lightShow)
+            ForEach(NightSphereStyle.entries, id: \.self) { style in
+                Text(style.menuLabel).tag(style)
+            }
         }
         .pickerStyle(.menu)
         .accessibilityIdentifier("placement.playback.style")
@@ -321,10 +394,10 @@ struct SkylinePlacementView<Camera: View>: View {
         let limits = Roofline.companion
         let selected = placement.roof.selected
         let full = line.count >= limits.MAX_POINTS
-        heading("Foreground roof", icon: "building.2")
+        heading("Building in front", icon: "building.2")
         guidance(selected >= 0 ? "Tap to move the highlighted point."
                  : full ? "Point limit reached. Choose a point to move or remove."
-                 : "Tap corners in order along the roof. Two points hide the sphere below the line.")
+                 : "Tap along the top of a building in front. Two points hide the model below the line.")
         if line.count > 0 {
             Picker("Edit", selection: Binding(get: { selected }, set: placement.selectCorner)) {
                 Text("Add point").tag(Int32(-1))
@@ -347,7 +420,7 @@ struct SkylinePlacementView<Camera: View>: View {
             if draftDepth != nil { draftDepth = meters }
             else { placement.updateRoof(line.adjusted(depthMeters: meters)) }
         }), in: log2(limits.MIN_DEPTH)...log2(limits.MAX_DEPTH)) {
-            Text("Roof distance")
+            Text("Building distance")
         } onEditingChanged: { editing in
             if editing {
                 draftDepth = line.depthMeters
@@ -362,20 +435,42 @@ struct SkylinePlacementView<Camera: View>: View {
         pairedActions {
             secondary("Undo", id: "roof.undo", action: placement.undoRoof).disabled(!placement.canUndoRoofline)
         } secondary: {
-            secondary("Clear Roof", id: "roof.clear") { placement.updateRoof(line.cleared()) }
+            secondary("Clear Outline", id: "roof.clear") { placement.updateRoof(line.cleared()) }
                 .disabled(line.count == 0)
         }
     }
 
     @ViewBuilder private func lighting(_ surface: SpillSurface) -> some View {
         heading("Local lighting", icon: "lightbulb")
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Pavement finish").font(.subheadline).accessibilityHidden(true)
+            Picker("Pavement finish", selection: $placement.pavementFinish) {
+                Text("Dry").tag(PavementFinish.dry)
+                Text("Damp").tag(PavementFinish.damp)
+                Text("Wet").tag(PavementFinish.wet)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("placement.lighting.finish")
+        }
+        Toggle("Glass façades", isOn: $placement.glassFacades)
+            .accessibilityIdentifier("placement.lighting.glass")
+        guidance("At night, damp and wet ground reflect the show. Glass adds reflections to scanned or marked walls.")
+        heading("Limit coverage", icon: "scope")
         Picker("Surface", selection: Binding(get: { surface }, set: { placement.editLighting($0) })) {
             Text("Façade").tag(SpillSurface.facade)
             Text("Pavement").tag(SpillSurface.pavement)
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("placement.lighting.surface")
-        guidance("Tap the camera view to mark or move this area. Keep the outline inside the surface.")
+        if placement.selectedRegion != nil {
+            guidance("Light and reflections stay inside the marked area. Tap to move it or clear it for automatic coverage.")
+        } else if surface == .pavement {
+            guidance("The ground lights up automatically at night. Tap to limit the light to one area.")
+        } else if placement.spill.hasSurveyedWalls {
+            guidance("Scanned walls light up automatically at night. Tap to light just one façade.")
+        } else {
+            guidance("The ground lights up at night. No walls were measured. Tap a façade to light it.")
+        }
         secondary("Mark at Center", id: "lighting.mark", action: placeAtCenter)
         if let region = placement.selectedRegion {
             let limits = SpillRegion.companion
@@ -428,7 +523,7 @@ struct SkylinePlacementView<Camera: View>: View {
     }
 
     private var resetButton: some View {
-        secondary("Reset", id: "reset") { confirmingReset = true }
+        secondary(placement.instances.count > 1 ? "Reset All" : "Reset", id: "reset") { confirmingReset = true }
             .accessibilityHint("Opens a confirmation to remove this placement.")
     }
 
@@ -507,9 +602,41 @@ struct SkylinePlacementView<Camera: View>: View {
         }
     }
 
+    private var turnSlider: some View {
+        let degrees = placement.turn.rounded()
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Turn")
+                Spacer(minLength: 8)
+                Text("\(degrees, specifier: "%.0f")°").monospacedDigit()
+            }
+            .font(.subheadline)
+            .accessibilityHidden(true)
+            Slider(value: Binding(get: { placement.turn }, set: placement.setTurn), in: -180...180) { Text("Turn") }
+                .frame(minHeight: 44)
+                .accessibilityValue(Text("\(degrees, specifier: "%.0f") degrees"))
+                .accessibilityIdentifier("placement.turn")
+        }
+    }
+
+    @ViewBuilder private var realSize: some View {
+        let size = placement.realSize
+        let text = size.formatted(.number.precision(.fractionLength(size < 10 ? 2 : 0)))
+        if let current = placement.parameters, abs(current.diameterMeters - size) > 0.005 * size {
+            if let real = placement.parametersAtRealSize {
+                secondary("Real Size · \(text) m", id: "realSize") { rejectedAdjustment = !placement.adjust(real) }
+            } else {
+                guidance("Real size is \(text) m. That doesn’t fit this close to you.")
+            }
+        }
+    }
+
     private func slider(_ field: PlacementAdjustment) -> some View {
-        let value = placement.parameters.map(field.value) ?? field.range.lowerBound
-        let measurement = "\(value.formatted(.number.precision(.fractionLength(0)))) m"
+        let small = placement.nearby || (field == .diameter && placement.model == .shinji)
+        let range = field.range(nearby: placement.nearby, model: placement.model)
+        let value = placement.parameters.map(field.value) ?? range.lowerBound
+        let title = field == .diameter && placement.model != .sphere ? "Height" : field.title
+        let measurement = "\(value.formatted(.number.precision(.fractionLength(small ? 2 : 0)))) m"
         let binding = Binding {
             placement.parameters.map(field.value) ?? value
         } set: { newValue in
@@ -520,64 +647,62 @@ struct SkylinePlacementView<Camera: View>: View {
         return VStack(alignment: .leading, spacing: 2) {
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    Text(field.title)
+                    Text(title)
                     Spacer(minLength: 8)
                     Text(measurement).monospacedDigit()
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(field.title)
+                    Text(title)
                     Text(measurement).monospacedDigit()
                 }
             }
             .font(.subheadline)
             .accessibilityHidden(true)
 
-            Slider(value: binding, in: field.range, step: field.step) {
-                Text(field.title)
+            Slider(value: binding, in: range, step: small ? 0.01 : field.step) {
+                Text(title)
             } onEditingChanged: { editingSlider = $0 }
             .frame(minHeight: 44)
-            .accessibilityValue(Text("\(value, specifier: "%.0f") meters"))
+            .accessibilityValue(Text(measurement))
             .accessibilityIdentifier("placement.\(field.rawValue)")
         }
     }
 }
 
 enum PlacementAdjustment: String, CaseIterable, Identifiable {
-    case diameter, distance, elevation
+    case diameter, distance
 
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {
         case .diameter: "Diameter"
         case .distance: "Distance"
-        case .elevation: "Elevation"
         }
     }
 
-    var range: ClosedRange<Double> {
+    func range(nearby: Bool, model: SkylineModel) -> ClosedRange<Double> {
         let limits = PlacementParameters.companion
+        if nearby && self == .diameter { return limits.NEARBY_MIN_DIAMETER_METERS...3 }
         switch self {
+        case .diameter where model == .shinji: return 0.5...10
         case .diameter: return limits.MIN_DIAMETER_METERS...limits.MAX_DIAMETER_METERS
         case .distance: return limits.MIN_DISTANCE_METERS...limits.MAX_DISTANCE_METERS
-        case .elevation: return limits.MIN_ELEVATION_OFFSET_METERS...limits.MAX_ELEVATION_OFFSET_METERS
         }
     }
 
-    var step: Double { self == .elevation ? 1 : 5 }
+    var step: Double { self == .diameter ? 1 : 5 }
 
     func value(in parameters: PlacementParameters) -> Double {
         switch self {
         case .diameter: parameters.diameterMeters
         case .distance: parameters.distanceMeters
-        case .elevation: parameters.elevationOffsetMeters
         }
     }
 
     func updating(_ current: PlacementParameters, to value: Double) -> PlacementParameters? {
-        PlacementParameters.companion.create(
+        PlacementParameters.companion.onGround(
             distanceMeters: self == .distance ? value : current.distanceMeters,
-            diameterMeters: self == .diameter ? value : current.diameterMeters,
-            elevationOffsetMeters: self == .elevation ? value : current.elevationOffsetMeters
+            diameterMeters: self == .diameter ? value : current.diameterMeters
         )
     }
 }

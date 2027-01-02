@@ -9,12 +9,12 @@ struct SphereVertex {
 
 struct SphereUniforms {
     float4 viewer; // object-space eye position and tracking visibility
-    float4 material; // attenuated emission, cut height, plinth height, reserved
+    float4 material; // attenuated emission, cut height, plinth height, effect ID
     float3x3 face; // building-local direction to animated face basis
     float4 eyes; // left and right openness, arch, opacity
-    float4 palette; // mean linear RGB cue shared with the camera composite
+    float4 palette; // linear RGB spill cue, effect phase in radians
     float4 layers; // visor, streaks, forms, monochrome
-    float4 motion; // spin angle, drift phase, reduced motion, reserved
+    float4 motion; // spin angle, drift phase, reduced motion, yaw speed in rad/s
 };
 
 vertex SphereVertex sphereVertex(uint index [[vertex_id]],
@@ -42,10 +42,16 @@ static float3 displayColor(float3 n, float cut, float3 palette) {
     return mix(blue, color, change);
 }
 
-static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) {
+// Combine spatial filtering with the shutter travel normal to a moving contour.
+// The signed distance near a rounded edge changes at the radial rate of q.
+static float edgeWidth(float aa, float2 q, float2 travel) {
+    const float sweep = dot(q, travel) / max(length(q), 0.0001f);
+    return sqrt(aa * aa + sweep * sweep);
+}
+
+static float3 characterColor(float3 blue, float3 p, float3 travel, constant SphereUniforms &u) {
     // Two spherical caps centered at +/- 0.34 rad. Project onto each cap's
     // own tangent axes so the farther eye rolls naturally around the limb.
-    const float3 p = u.face * n;
     const float side = p.x < 0 ? -1.0 : 1.0;
     const float2 axis = float2(sin(0.34f) * side, cos(0.34f));
     const float x = dot(p.xz, float2(axis.y, -axis.x));
@@ -57,7 +63,10 @@ static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) 
     const float radius = min(extent.x, extent.y);
     const float2 q = abs(float2(x, y)) - extent + radius;
     const float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-    const float aa = clamp(0.65f * fwidth(d), 0.002f, 0.05f);
+    const float dx = dot(travel.xz, float2(axis.y, -axis.x));
+    const float2 shift = float2(dx, travel.y + smile * 7.6 * x * dx);
+    const float aa = edgeWidth(clamp(0.65f * fwidth(d), 0.002f, 0.05f),
+                               max(q, 0.0), shift * sign(float2(x, y)));
     const float coverage = 1 - smoothstep(-aa, aa, d);
     // Cool bevel and a short crescent highlight on the upper-left shoulder.
     const float2 uv = float2(x, y) / extent;
@@ -74,7 +83,7 @@ static float3 characterColor(float3 blue, float3 n, constant SphereUniforms &u) 
 // Rolled, curved opening with a recessed blue lens, mirrored brow, raised gasket
 // and brushed pearl housing. Sculpt the shape in direction space, including the
 // side hinge. The environment reflection stays high as the face turns underneath.
-static float3 visorColor(float3 n, float3 p, float aa) {
+static float3 visorColor(float3 n, float3 p, float3 travel, float aa) {
     const float top = smoothstep(-0.45, 0.83, n.y);
     const float3 pearl = mix(float3(0.41, 0.52, 0.92), float3(1.02, 1.03, 1.15), top);
     const float band = abs(p.y + 0.18 * p.z - 0.66);
@@ -87,6 +96,10 @@ static float3 visorColor(float3 n, float3 p, float aa) {
     const float y = p.y + 0.085 * side - 0.028;
     const float2 edge = float2(side * 0.77, y * (1 + 0.18 * side));
     const float d = length(edge) - 0.38;
+    const float ds = side > 0 ? -travel.z : 0;
+    const float2 shift = float2(0.77 * ds,
+        (travel.y + 0.085 * ds) * (1 + 0.18 * side) + 0.18 * y * ds);
+    const float lensAA = edgeWidth(aa, edge, shift);
     const float glint = powr(saturate(dot(n, normalize(float3(0.55, 0.63, 0.52)))), 27.0);
     const float strip = powr(saturate(1 - abs(n.x + 0.43) * 3.4), 2.0);
     const float3 chrome = float3(0.032, 0.065, 0.38) +
@@ -97,17 +110,21 @@ static float3 visorColor(float3 n, float3 p, float aa) {
     const float3 gasket = mix(float3(0.013, 0.016, 0.135), bevel,
                               smoothstep(0.002, 0.028, d) * (1 - smoothstep(0.116, 0.143, d)));
     const float3 casing = mix(gasket, shell * (0.66 + 0.34 * smoothstep(0.14, 0.185, d)),
-                             smoothstep(0.143 - aa, 0.143 + aa, d));
+                             smoothstep(0.143 - lensAA, 0.143 + lensAA, d));
     const float3 core = mix(float3(0.065, 0.22, 1.04), float3(0.035, 0.82, 1.18),
                              smoothstep(-0.22, 0.34, -y + 0.12 * p.z));
     const float horizon = smoothstep(0.13, 0.14 + aa, p.y - 0.15 * n.z + 0.07 * n.x);
     const float3 lens = core * (0.49 + 0.5 * smoothstep(0.0, 0.26, -d)) +
         float3(0.14, 0.25, 0.62) * (horizon * 0.47 + 0.65 * glint + 0.22 * strip);
-    float3 result = mix(lens, casing, smoothstep(-0.022 - aa, aa, d));
-    const float hub = length(float2(p.z + 0.395, p.y + 0.067));
+    float3 result = mix(lens, casing, smoothstep(-0.022 - lensAA, lensAA, d));
+    const float2 hinge = float2(p.z + 0.395, p.y + 0.067);
+    const float hub = length(hinge);
+    const float hubAA = edgeWidth(aa, hinge, travel.zy);
+    const float ringAA = max(0.008f, hubAA);
     const float3 pin = mix(float3(0.035, 0.075, 0.35), float3(0.30, 0.69, 1.13),
-        smoothstep(0.051, 0.067, hub) * (1 - smoothstep(0.068, 0.083, hub)));
-    return mix(result, pin, 1 - smoothstep(0.097 - aa, 0.097 + aa, hub));
+        smoothstep(0.059 - ringAA, 0.059 + ringAA, hub) -
+        smoothstep(0.0755 - ringAA, 0.0755 + ringAA, hub));
+    return mix(result, pin, 1 - smoothstep(0.097 - hubAA, 0.097 + hubAA, hub));
 }
 
 static float2 rotatePair(float2 p, float angle) {
@@ -179,7 +196,12 @@ static float3 formColor(float3 n, float aa, constant SphereUniforms &u, constant
             const float depth = smoothstep(-0.82, 0.88, local.y - local.x * 0.36);
             const float2 spec = rotatePair(local - float2(-0.31, 0.43), 0.54);
             const float gleam = 1 - smoothstep(0.39, 1.0, length(spec * float2(3.5, 7.7)));
-            const float dotLight = 1 - smoothstep(0.046, 0.086, length(local - float2(0.045, 0.54)));
+            // A circular smoothstep integrates to pi * (radius^2 + blur^2 / 5)
+            // until blur exceeds the radius. Keep that estimate at long range.
+            const float blur = length(float2(0.02, 0.65 * width));
+            const float gain = (0.066 * 0.066 + 0.2 * 0.02 * 0.02) / (0.066 * 0.066 + 0.2 * blur * blur);
+            const float dotLight = gain * (1 - smoothstep(0.066 - blur, 0.066 + blur,
+                length(local - float2(0.045, 0.54))));
             const float3 glass = color * (0.69 + 0.38 * depth + rim * 0.27) +
                 0.14 * depth * depth + rim * 0.21 + 0.88 * gleam + 0.64 * dotLight;
             result = mix(result, glass * (0.68 + 0.20 * k), 1 - smoothstep(-width, width, d));
@@ -188,8 +210,13 @@ static float3 formColor(float3 n, float aa, constant SphereUniforms &u, constant
     return result;
 }
 
-static float3 showColor(float3 n, constant SphereUniforms &u, constant float4 *seeds) {
+#include "../../shaders/Displays.h"
+
+static float3 showColor(float3 n, constant SphereUniforms &u, constant float4 *seeds, texture2d<float> globe) {
     const float aa = clamp(0.64 * length(fwidth(n)), 0.001, 0.04);
+    if (u.material.w > 0) {
+        return artwork(int(u.material.w), n, u.face * n, u.eyes.xyz, u.palette.w, aa, globe);
+    }
     // The forms rise from the base, then drain back down to it.
     float forms = u.layers.z;
     if (u.motion.z == 0) forms = smoothstep(0.0, 0.42, forms - 0.29 * (1 + n.y));
@@ -198,13 +225,46 @@ static float3 showColor(float3 n, constant SphereUniforms &u, constant float4 *s
     if (u.layers.z < 1 && u.layers.y < 1) {
         const float3 blue = displayColor(n, u.material.y, u.layers.z > 0 || u.layers.y > 0
             ? float3(0.025, 0.29, 1) : u.palette.rgb);
+        const float3 p = u.face * n;
+        // Inverse yaw about building up in face space. Approximate a 1/90 s
+        // exposure with a symmetric smoothstep, capped at 0.04 rad per side.
+        const float3 travel = cross(p, u.face[1]) * clamp(u.motion.w / 144.0, -0.04, 0.04);
         const float3 base = u.layers.x > 0 ?
-            mix(blue, visorColor(n, u.face * n, aa), u.layers.x) : blue;
-        color = characterColor(base, n, u) * (1 - forms - streaks);
+            mix(blue, visorColor(n, p, travel, aa), u.layers.x) : blue;
+        color = characterColor(base, p, travel, u) * (1 - forms - streaks);
     }
     if (streaks > 0) color += streakColor(n, u.motion.x, aa) * streaks;
     if (forms > 0) color += formColor(n, aa, u, seeds) * forms;
     return color;
+}
+
+// Decode the authored extended sRGB before either lighting or display processing.
+static float3 linearDisplay(float3 color) {
+    float3 c = max(color, 0.0);
+    return select(powr((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
+}
+
+struct ShowVertex {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex ShowVertex showVertex(uint index [[vertex_id]]) {
+    float2 uv = float2(index == 1 ? 2 : 0, index == 2 ? 2 : 0);
+    return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv};
+}
+
+// Equal-area directions around the entire building. The first texture row is the cut.
+// Evaluate the full-power art without the shell, lens, visibility mask or power envelope.
+fragment float4 showFragment(ShowVertex in [[stage_in]], texture2d<float> globe [[texture(4)]],
+                             constant SphereUniforms &u [[buffer(0)]], constant float4 *seeds [[buffer(1)]]) {
+    float angle = 2 * M_PI_F * (in.uv.x - 0.5);
+    float y = mix(u.material.y, 1.0f, in.uv.y);
+    float r = sqrt(max(0.0f, 1 - y * y));
+    float3 n = float3(r * sin(angle), y, r * cos(angle));
+    float3 c = linearDisplay(showColor(n, u, seeds, globe));
+    float3 excess = max(c - 0.75, 0.0);
+    return float4(min(c, 0.75) + excess / (1 + 4 * excess), 1);
 }
 
 static float3 plinthColor(float3 p, float3 material, float3 palette) {
@@ -232,7 +292,7 @@ static float3 plinthColor(float3 p, float3 material, float3 palette) {
     return trim + lamps * (0.17 + 0.83 * material.x) + reflected;
 }
 
-static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u, constant float4 *seeds) {
+static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u, constant float4 *seeds, texture2d<float> globe) {
     if (in.base > 0.5) return float4(plinthColor(in.local, u.material.xyz, u.palette.rgb), u.viewer.w);
 
     const float3 n = normalize(in.local);
@@ -240,33 +300,49 @@ static float4 shadeBuilding(SphereVertex in, constant SphereUniforms &u, constan
     const float incidence = saturate(dot(n, eye));
     const float3 housing = float3(0.018, 0.022, 0.035) + float3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1 - incidence));
-    // The seams stay attached to the structure while content moves over it.
-    // Projected derivatives suppress the pattern at grazing angles and at range.
-    float latitude = asin(clamp(n.y, -0.99999, 0.99999));
-    float2 radial = n.xz / max(0.001, length(n.xz));
-    float span = length(fwidth(radial));
-    float longitude = atan2(n.x, n.z + 1e-7);
-    float vertical = smoothstep(0.84, 1.0, cos(96.0 * longitude))
-        * (1.0 - smoothstep(0.008, 0.026, span)) * smoothstep(0.08, 0.32, length(n.xz));
-    float rows = 1.0 - smoothstep(0.003, 0.011, fwidth(latitude));
-    float horizontal = smoothstep(0.66, 1.0, cos(260.0 * latitude)) * rows;
-    float panels = 1.0 - 0.018 * vertical - 0.016 * horizontal;
+    float panels = ledSurface(n, incidence);
     float skirt = smoothstep(0.0, 0.045, n.y - u.material.y);
     float falloff = (0.71 + 0.29 * smoothstep(0.0, 0.82, incidence)) * (0.84 + 0.16 * skirt);
-    float3 lit = showColor(n, u, seeds) * falloff;
+    float3 lit = showColor(n, u, seeds, globe) * falloff;
     return float4(mix(housing, lit, u.material.x) * panels, u.viewer.w);
 }
 
-fragment float4 sphereFragment(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
+fragment float4 sphereFragment(SphereVertex in [[stage_in]], texture2d<float> globe [[texture(4)]], constant SphereUniforms &u [[buffer(0)]],
                               constant float4 *seeds [[buffer(1)]]) {
-    return shadeBuilding(in, u, seeds);
+    return shadeBuilding(in, u, seeds, globe);
 }
 
-static float4 shadeLinear(SphereVertex in, constant SphereUniforms &u, constant float4 *seeds) {
-    // The authored palette is extended sRGB. Preserve values above white.
-    float3 c = max(shadeBuilding(in, u, seeds).rgb, 0.0);
-    float3 linear = select(powr((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
-    if (in.base > 0.5) return float4(linear, 1);
+// The shell by day: a gray solid under the open sky, with its display on top. Compiled apart, so that
+// the night stays exactly as it was.
+constant bool standsInDaylight [[function_constant(1)]];
+
+struct SphereDaylight {
+    float4 sky, ground, sunlight; // SceneLight, exposed like the camera picture. sky.w is the share of day
+    float4 sun; // unit vector toward the sun in building space, and the brightness left to the display
+    float4 air, glare; // what distance fades to and how much, and what the window adds
+};
+
+static float3 inDaylight(float3 display, SphereVertex in, constant SphereUniforms &u, constant SphereDaylight &day) {
+    const bool plinth = in.base > 0.5;
+    const float3 n = normalize(plinth ? float3(in.local.x, 0, in.local.z) : in.local);
+    const float3 eye = normalize(u.viewer.xyz - in.local);
+    // Less sky reaches the foot of the dome.
+    const float open = mix(0.55, 1.0, smoothstep(0.0, 0.7, in.local.y - u.material.y));
+    const float3 around = mix(day.ground.rgb, day.sky.rgb, 0.5 + 0.5 * n.y) * open;
+    const float rim = powr(1 - saturate(dot(n, eye)), 4.0);
+    const float3 shell = 0.024 * (around + 0.6 * day.sunlight.rgb * saturate(dot(n, day.sun.xyz))) + 0.09 * rim * around;
+    float3 lit = display * day.sun.w + shell;
+    lit = mix(lit, day.air.rgb, day.air.w) + day.glare.rgb;
+    // The composite brightens a display by this much. In daylight it has no such power.
+    return mix(display, lit / 1.30, day.sky.w);
+}
+
+static float4 shadeLinear(SphereVertex in, constant SphereUniforms &u, constant float4 *seeds, constant SphereDaylight &day, texture2d<float> globe) {
+    float3 linear = linearDisplay(shadeBuilding(in, u, seeds, globe).rgb);
+    if (standsInDaylight) linear = inDaylight(linear, in, u, day);
+    // The negative material tag is the fitted GLB shell. A unit-sphere
+    // coverage test would clip its wider upper shoulders.
+    if (abs(in.base) > 0.5) return float4(linear, 1);
     // The squared distance from the local origin to this viewing ray is
     // one at the tangent. Soften the inner pixel only, before glow and
     // roof masking. This leaves the cut, plinth and outside camera intact.
@@ -276,24 +352,42 @@ static float4 shadeLinear(SphereVertex in, constant SphereUniforms &u, constant 
     return float4(linear, 1) * coverage;
 }
 
-fragment float4 sphereLinear(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
-                              constant float4 *seeds [[buffer(1)]]) {
-    return shadeLinear(in, u, seeds);
+fragment float4 sphereLinear(SphereVertex in [[stage_in]], texture2d<float> globe [[texture(4)]], constant SphereUniforms &u [[buffer(0)]],
+                              constant float4 *seeds [[buffer(1)]], constant SphereDaylight &day [[buffer(3)]]) {
+    return shadeLinear(in, u, seeds, day, globe);
 }
 
-fragment float4 sphereMasked(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
+fragment float4 sphereMasked(SphereVertex in [[stage_in]], texture2d<float> globe [[texture(4)]], constant SphereUniforms &u [[buffer(0)]],
                               constant float4 *seeds [[buffer(1)]],
                              texture2d<float> roof [[texture(5)]]) {
-    float4 color = shadeBuilding(in, u, seeds);
+    float4 color = shadeBuilding(in, u, seeds, globe);
     color.a *= roof.read(uint2(in.position.xy)).r;
     return color;
 }
 
-fragment float4 sphereLinearMasked(SphereVertex in [[stage_in]], constant SphereUniforms &u [[buffer(0)]],
+fragment float4 sphereLinearMasked(SphereVertex in [[stage_in]], texture2d<float> globe [[texture(4)]], constant SphereUniforms &u [[buffer(0)]],
                               constant float4 *seeds [[buffer(1)]],
-                                   constant float2 &texel [[buffer(2)]],
+                                   constant float2 &texel [[buffer(2)]], constant SphereDaylight &day [[buffer(3)]],
                                    texture2d<float> roof [[texture(5)]]) {
     // Premultiply both energy and coverage before any bloom or lens filtering.
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    return shadeLinear(in, u, seeds) * roof.sample(s, in.position.xy * texel).r;
+    return shadeLinear(in, u, seeds, day, globe) * roof.sample(s, in.position.xy * texel).r;
+}
+
+// Figures already occupy the shared samples. Only a nearer display sample can replace one
+// and contribute to bloom. Keep the unamplified light separate from the camera radiance.
+struct MixedDisplay {
+    float4 scene [[color(0)]];
+    float4 emission [[color(1)]];
+};
+
+fragment MixedDisplay sphereMixed(SphereVertex in [[stage_in]], texture2d<float> globe [[texture(4)]],
+                                  constant SphereUniforms &u [[buffer(0)]], constant float4 *seeds [[buffer(1)]],
+                                  constant float2 &texel [[buffer(2)]], constant SphereDaylight &day [[buffer(3)]],
+                                  constant float2 &options [[buffer(4)]], texture2d<float> roof [[texture(5)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 shell = shadeLinear(in, u, seeds, day, globe);
+    if (options.y > 0) shell *= roof.sample(s, in.position.xy * texel).r;
+    const float3 air = float3(0.014, 0.017, 0.026) * options.x;
+    return {float4(shell.rgb * 1.30 + shell.a * air, shell.a), shell};
 }

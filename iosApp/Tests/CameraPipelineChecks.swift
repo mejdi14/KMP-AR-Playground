@@ -9,9 +9,11 @@ struct CameraPipelineChecks {
         let device = MTLCreateSystemDefaultDevice()!
         let queue = device.makeCommandQueue()!
         checkFrameLimit(queue)
-        let shader = try String(contentsOfFile: "iosApp/iosApp/Camera.metal", encoding: .utf8)
-        let scan = try String(contentsOfFile: "shaders/Scan.h", encoding: .utf8)
-        let expanded = shader.replacingOccurrences(of: #"#include "../../shaders/Scan.h""#, with: scan)
+        var expanded = try String(contentsOfFile: "iosApp/iosApp/Camera.metal", encoding: .utf8)
+        for header in ["Scan.h", "StreetLight.h"] {
+            let shader = try String(contentsOfFile: "shaders/\(header)", encoding: .utf8)
+            expanded = expanded.replacingOccurrences(of: "#include \"../../shaders/\(header)\"", with: shader)
+        }
         let pass = try CameraPass(device: device, library: device.makeLibrary(source: expanded, options: nil))
         let image = testImage()
 

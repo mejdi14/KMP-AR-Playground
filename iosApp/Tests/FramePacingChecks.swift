@@ -5,9 +5,9 @@ struct FramePacingChecks {
     static func main() {
         var policy = FramePacing()
         var time = 0.0
-        func tick(_ thermal: ProcessInfo.ThermalState = .nominal, camera: Int = 60,
+        func tick(_ thermal: ProcessInfo.ThermalState = .nominal,
                   sent: Bool = false, busy: Bool = false) {
-            policy.tick(now: time, sent: sent, queueFull: busy, thermal: thermal, cameraFPS: camera)
+            policy.tick(now: time, sent: sent, queueFull: busy, thermal: thermal)
         }
         func windows(_ count: Int, gpu: Double = 0.007, busy: Int = 0) {
             for _ in 0..<count {
@@ -39,15 +39,34 @@ struct FramePacingChecks {
         tick(.serious)
         precondition(policy.fps == 30)
         time += 3600
+        // A tier that only looks healthy at 30 fps must not bounce every few seconds.
+        policy = FramePacing()
+        tick()
+        var switches = 0, previous = policy.fps
+        for _ in 0..<120 {
+            windows(1, gpu: policy.fps == 30 ? 0.007 : 0.016)
+            if policy.fps != previous { switches += 1; previous = policy.fps }
+        }
+        precondition(switches <= 5, "frame rate bounced \(switches) times")
         policy = FramePacing() // Same boundary as app resume.
         tick()
         windows(1)
         precondition(policy.rate == 60 && policy.skips == 0 && policy.tier == .full)
         tick(.critical)
         precondition(policy.fps == 30)
-        policy = FramePacing()
-        tick(camera: 30)
-        precondition(policy.fps == 30)
-        print("Pacing passed. GPU pressure, busy queue, hysteresis, thermal state, resume and 30 Hz input.")
+        var clock = DisplayClock()
+        var last = clock.sample(now: 0, fps: 60)
+        var worst = 0.0
+        for i in 1...120 {
+            let arrival = Double(i) / 60 + (i.isMultiple(of: 2) ? 0.002 : -0.002)
+            let tick = clock.sample(now: arrival, fps: 60)
+            worst = max(worst, abs(tick - last - 1.0 / 60))
+            last = tick
+        }
+        precondition(worst < 0.0004 && abs(last - 2) < 0.0004)
+        precondition(abs(clock.sample(now: 2.05, fps: 60) - 2.05) < 0.0004)
+        precondition(clock.sample(now: 4, fps: 30) == 4)
+        precondition(clock.sample(now: 3, fps: 30) == 4)
+        print("Pacing passed. Pressure, hysteresis, thermal state, resume, skipped ticks and callback jitter.")
     }
 }

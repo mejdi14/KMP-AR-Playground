@@ -22,13 +22,33 @@ Pass scalar Doubles to `PlacementCamera.companion.create(origin:qx:qy:qz:qw:widt
 
 For viewport W × H the focal lengths are `fx = W p00 / 2` and `fy = H p11 / 2`. The principal point is `cx = W (1 − p02) / 2`, `cy = H (1 + p12) / 2`. The signs differ because screen Y increases downward. This assumes zero skew and positive focal lengths.
 
-## Skyline scan
+## Blueprint scan
 
-Sample a 160 × 160 array in normalized, top-left display coordinates. Each cell averages four points on the luminance plane. ARKit uses the inverse display transform. ARCore maps three view corners into CPU image pixels and respects both plane strides. Native code releases the image before analysis. The GPU independently samples the current image for fine edges.
+`SiteSurveyor` reads the unrotated sensor image with the lens and pose it was taken with, on a background queue. Android passes ARCore's image as it is and averages only images 1600 pixels wide or more by two. iPhone images are averaged by two. One image is read at a time and then dropped.
 
-During mapping the shared scanner samples at intervals of at least 320 ms. It looks for a supported vertical change in luminance along a horizontal run with texture below it. A local height profile guides the white wave and helps suppress isolated foreground edges. Candidates must reproject near supported edges in the previous sample. Joint scoring favors three separated sites with room for their numbers. Without three matches the scan offers manual aim or a new scan.
+`SurveyMap` collects edges in a panorama aligned with gravity. A column is an azimuth and a row is a slope, 0.0015 per cell, so a plumb building corner is always a straight column. Each new camera origin must be at least 8 mm from every accepted origin. A slow 10 cm slide gives room for ten views. A pure turn or a return to the same spot adds no vote. Nearby frames and curtains tend to shift across cells during the slide.
 
-Each ring marks a ray through the chosen cell center. The initial range is the manual default. The diameter targets about 52% of the smaller viewport dimension. A world-up offset of 0.555 radii accounts for the shell cut and plinth. The projected previews follow these saved world points on each tracked frame. Tap tests use the circles and number badges submitted with the displayed calibration, and commit the saved placement directly. The white grid carries no metric depth or occlusion data.
+Strong steps add a unit of signed direction. A faint step earns half a unit if two neighboring profiles along the edge agree and the area is bright and sharp enough. Direction is compared at full strength before weighting. Two consecutive misses clear an unsettled vote. Settled edges survive occlusion. The finder checks after four views and every two views thereafter. A wall must appear in two consecutive searches.
+
+`WallFinder` looks for two plumb corners consistent with one wall on level ground. Towers can show repeating window rows. A columned wall needs an isolated roofline and foot with at least three uprights between them and no gap wider than 55% of the wall. A more complete wall can replace a weaker piece. A width is shown only when both ends are closed, meaning the scenery beside them was seen.
+
+The [low-rise check](BUILDING_SCAN_STUDY.md) uses the original corner endpoints in cells, even below the horizon. Both corners must reach a distinct ground line. Two aligned windows need isolated eaves or two supported roof slopes. A foreground roof continuing past both corners rules out that foot. The outline ends at the eaves and supplies neither a storey period nor interior pillars.
+
+With eye height `h` a foot at slope `s` is `h / −s` away. A floor correction `n` takes precedence and gives `2.7 n + 1.5` m, including 1.5 m at street level (floor 0). Otherwise repeating window rows on a tall façade can give `h` at 2.7 m per storey. Ambiguous half periods are doubled or ignored, and the median reading counts. Without either source the scan assumes 30 m and marks distances with ≈.
+
+The same panorama is judged for grass in blocks of 10 × 10 cells, using the camera's color plane. A view votes for a block when `(−Cb − 1.5 Cr) / Y` is above 0.17 and its luminance varies by less than 12%. Three votes and 30% of the views make it lawn, because a sheer curtain washes the color out of some views. In the recordings, hedges, brambles, paving and roofs stay below 0.1. Bare trees over grass are as green as a lawn but vary by 12–22%, a clean lawn by 4–13%. Calmness alone does not work: roads and roofs are calmer than grass.
+
+`SiteSurvey.spot` offers a circle only if every block it touches is lawn. It must lie in front of all measured walls, and within the range where a block spans at most 4 m of ground. Farther away, tree crowns blur into even green. A spot in view wins, then a near one over a big one.
+
+`BlueprintScan` keeps walls, circle and dome as geometry around the viewer and projects them again for each frame. `BlueprintFrame` holds lines and panels as twelve floats each, in display pixels, for [Blueprint.metal](../iosApp/iosApp/Blueprint.metal) and `BlueprintGl.kt`. Its eight uniforms drive the dimming and reveal in [Scan.h](../shaders/Scan.h). Near objects hide lines per pixel. A label is shown whole or not at all, because half a number reads as another number.
+
+## Nighttime lighting
+
+When a scan is accepted or skipped, `NightSphereExperience.useSurvey` copies up to eight confirmed walls at the corrected survey scale, strongest detections first. Each wall has two horizontal endpoints, a floor elevation and a mean height in world meters. Editing the placement keeps the walls fixed. Realigning a saved landmark translates them with the sphere and rotates them about the vertical axis, so changing the tap pitch leaves walls upright. Older presets without the optional `walls` field still load.
+
+[StreetLight.kt](../sharedLogic/src/commonMain/kotlin/com/mejdi14/kmp_ar_playground/StreetLight.kt) converts that geometry to sphere radii in the original placement axes. The center is the origin, +Y points up, +Z points horizontally toward the original observer and +X points right. The model's turn leaves these axes alone. A header holds ground enable, wall count, wall enable and a spare. Each pair of vectors that follows holds `(ax, az, bx, bz)` and `(bottom, top, 0, 0)`. Manual patches turn off the corresponding automatic surface. The measured walls still block light.
+
+Both renderers invert the projected ground plane through the base. For homogeneous ground coordinates `(u, v, w)`, camera `E` and center height `h = 0.418605`, the viewing ray is parallel to `(u, −h w, v) − w E`. This construction also works for walls crossing the horizon. Only positive `w` gives a visible ground intersection. [StreetLight.h](../shaders/StreetLight.h) uses the nearest surface along this ray, then tests the segment back to the sphere center for blockers. The ground response comes from the integrated shell profile. The wall response uses the visible face's incidence angle and squared distance. Both contributions use the display palette and power once, before bloom. The night factor follows iOS scene brightness and window clarity or filtered Android ARCore ambient intensity.
 
 ## Placement and edits
 
@@ -56,11 +76,21 @@ The common tests use independent full-HD pixel fixtures and a 0.30 m right step 
 
 On iPhone, the drawable's presentation callback records a value-only snapshot, orientation and view bounds for aiming. Accept a tap only while tracking is normal, the geometry still matches and the presentation and camera timestamps are each within 200 ms of their respective current times. A pause, interruption, tracking loss or resize invalidates pending selections. The tap commits one shared placement. Every subsequent draw uses that same world transform with the current frame's view and projection.
 
-Observe `renderer.placement` directly for control updates. Normal tracking enters aiming with the scan active. Choose **Manual** to dismiss the scan. A manual tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
+Observe `renderer.placement` directly for control updates. Normal tracking enters aiming with the scan active. Choose **Skip Scan** to dismiss it. A manual tap or `renderer.placeAtCenter()` enters adjusting. Use `adjust(_:)`, `lock()`, `beginAdjusting()`, `cancel()` and `reset()` for edits. Reset clears the selection and waits for a new tracking sample. It does not restart the session.
+
+### Floors within reach
+
+A tap first looks for a floor ARKit has measured within 8 m. `SpherePlacement.onFloor` then uses that range and keeps the default apparent size, 0.32 m of diameter per meter. Past the edge of the floor seen so far, the depth sensor must agree with it. Tables and seats are refused. Without a measured floor the height above the ground is estimated as before, 30 m unless the scan or your floor says otherwise. That is wrong indoors: a point 2.4 m away was stored at 52 m and slid along with the phone.
+
+iPhone then applies `SpherePlacement.atStartingSize(model:)` to every new placement, including the scan's. It keeps the ground point and uses `SceneModel.realSizeMeters`, up to 1.2 m of size per meter of distance. On a floor in reach, a model too large for that keeps the default apparent size. `SceneModel.startScale` then multiplies the result. It is 0.5 for Sphere at every distance and 1 for the figures. Android leaves `BlueprintScan.model` null and keeps fitting the sphere to the open ground.
+
+`PlacementParameters.nearby` marks these placements. They are always under 25 m, estimated ones always at least 25 m, and dragging never crosses that limit.
+
+`WorldLock` ties the scene to one `ARAnchor`, at the foot of a nearby model or at the spot a distant one was aimed from. When ARKit corrects its map, the view matrix follows the anchor's position and heading but never tilts. Moving the model takes a new anchor on locking.
 
 ### Tracking visibility
 
-Use the current accepted frame's view and projection directly. Tracking rejects frames captured before the current run or resume boundary, repeated or backward timestamps, future frames and frames older than 200 ms. The camera remains visible during limited tracking. A stall beyond 200 ms covers the stale image. A lost pose invalidates tap calibration and suppresses world content immediately while keeping the placement. Recovery increases `TrackingHealth.visibility` from zero to one over 220 ms on fresh normal poses.
+Use the current accepted frame's view and projection directly. Only strictly newer frames can update tracking. Reject captures before the current run or resume boundary, future timestamps and frames older than 200 ms. For up to 83 ms after a normal capture, Metal can redraw that image and pose with a new animation sample. The redraw leaves the original capture time, tracking deadline, landmark registration and sample count intact. The camera remains visible during limited tracking. A stall beyond 200 ms covers the stale image. A lost pose invalidates tap calibration and suppresses world content immediately while keeping the placement. Recovery increases `TrackingHealth.visibility` from zero to one over 220 ms on fresh normal poses.
 
 Pass this scalar through `SpherePass.encode(..., visibility:)` to the shell, base and related effects. The initial Metal pass uses fragment buffer 0 and straight-alpha blending. Preserve full opacity at steady tracking even when the display goes dark. Recalibration discards the placement before creating a new ARSession. Never project the old center into a new session.
 

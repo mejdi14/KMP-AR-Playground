@@ -1,0 +1,20 @@
+Night Sphere | Earth and Moon
+
+Earth — bluemarble-2048.png
+Blue Marble, a seamless image mosaic of the Earth. NASA Goddard Space
+Flight Center, Scientific Visualization Studio. Visualization by Eric
+Sokolowsky (Global Science & Technology, Inc.) and science by Michael
+King (NASA/GSFC). Blue Marble imagery by Reto Stöckli and Robert Simmon.
+https://science.nasa.gov/svs/blue-marble-a-seamless-image-mosaic-of-the-earth-wms/
+https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a002900/a002915/bluemarble-2048.png
+
+Moon — lroc_color_2k.jpg
+CGI Moon Kit. NASA Goddard Space Flight Center, Scientific Visualization
+Studio. Visualization by Ernie Wright (USRA). Lunar Reconnaissance
+Orbiter Camera imagery courtesy of NASA/GSFC/Arizona State University.
+https://science.nasa.gov/svs/cgi-moon-kit/
+https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_2k.jpg
+
+The app samples the original maps locally. Lighting, atmosphere, clouds
+and rotation are artistic effects. NASA has no affiliation with this app.
+https://www.nasa.gov/nasa-brand-center/images-and-media/

@@ -1,5 +1,8 @@
 package com.mejdi14.kmp_ar_playground
 
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -11,7 +14,60 @@ class CharacterAnimationTest {
         update(time)
     }
 
-    private fun CharacterAnimation.values() = listOf(emission, yaw, pitch, roll, leftOpen, rightOpen, arch)
+    private fun CharacterAnimation.values() = listOf(emission, yaw, yawVelocity, pitch, roll, leftOpen, rightOpen, arch)
+
+    @Test
+    fun gazeAndBlinkStayReadableAtDifferentDisplayRates() {
+        // Project a test point following yaw alone. Use the fixed 80 m shell,
+        // 500 m range and 1200 px focal length of the character replay.
+        fun x(yaw: Double) = 1200 * 80 * sin(yaw) / (500 - 80 * cos(yaw))
+        for (rate in listOf(24, 30, 60, 120)) {
+            var step = 0.0
+            var acceleration = 0.0
+            var jerk = 0.0
+            var lid = 0f
+            for (seed in 0..31) {
+                val a = at(0.0, seed)
+                var previousSpeed = 0.0
+                var previousAcceleration = 0.0
+                for (frame in 1..12 * rate) {
+                    val yaw = a.yaw.toDouble()
+                    val left = a.leftOpen
+                    val right = a.rightOpen
+                    a.update(frame.toDouble() / rate)
+                    val speed = (a.yaw - yaw) * rate
+                    val change = (speed - previousSpeed) * rate
+                    step = maxOf(step, abs(x(a.yaw.toDouble()) - x(yaw)))
+                    acceleration = maxOf(acceleration, abs(change))
+                    jerk = maxOf(jerk, abs(change - previousAcceleration) * rate)
+                    lid = maxOf(lid, abs(a.leftOpen - left), abs(a.rightOpen - right))
+                    previousSpeed = speed
+                    previousAcceleration = change
+                }
+            }
+            assertTrue(step < 960.0 / rate, "$rate Hz, $step px/frame")
+            assertTrue(acceleration < 52.0, "$rate Hz, $acceleration rad/s²")
+            assertTrue(jerk < 2400.0, "$rate Hz, $jerk rad/s³")
+            assertTrue(lid < 14.0 / rate, "$rate Hz, $lid aperture change/frame")
+        }
+    }
+
+    @Test
+    fun tiltFollowsGazeAndShutterStopsOnPauseAndReducedMotion() {
+        val dart = at(1.26)
+        assertTrue(dart.yawVelocity < -3.5f)
+        assertTrue(dart.roll > (at(1.075).roll + at(1.56).roll) / 2f)
+        val moving = dart.values()
+        dart.pause()
+        assertEquals(0f, dart.yawVelocity)
+        dart.resume()
+        dart.update(90.0)
+        assertEquals(moving, dart.values())
+        dart.reducedMotion = true
+        assertEquals(0f, dart.yawVelocity)
+        dart.reducedMotion = false
+        assertEquals(moving, dart.values())
+    }
 
     @Test
     fun wakeAnticipationDartHoldAndExpressions() {

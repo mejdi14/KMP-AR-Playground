@@ -20,7 +20,14 @@ struct PresetChecks {
             distanceMeters: 625, diameterMeters: 210, elevationOffsetMeters: -12
         )!
         precondition(source.adjust(parameters))
+        source.pavementFinish = .wet
+        precondition(source.pavementFinish == .dry && !source.glassFacades)
         source.lock()
+        source.pavementFinish = .damp
+        source.glassFacades = true
+        precondition(source.pavementFinish == .damp && source.spill.streetData[3] == 5)
+        source.pavementFinish = .wet
+        precondition(source.glassFacades && source.spill.streetData[3] == 6)
         source.setStyle(.lightShow)
         source.setStrengths(spill: 0.8, bloom: 0.2)
         source.editRoof(true)
@@ -60,6 +67,12 @@ struct PresetChecks {
         precondition(!restore.realign(tap(eye: [0, 0, 0], ray: [0, 500, 0])))
         precondition(restore.alignmentFailed && restore.restoringPreset && restore.sphere == nil)
 
+        // A surveyed wall is still geometry when a manual patch owns the light.
+        restore.setAligning(false)
+        var surveyed = try JSONSerialization.jsonObject(with: first) as! [String: Any]
+        surveyed["walls"] = [["ax": 105, "az": -730, "bx": 210, "bz": -730, "bottom": -54, "height": 105]]
+        try JSONSerialization.data(withJSONObject: surveyed).write(to: store.file)
+        restore.beginRestoringPreset()
         let aligned = tap(eye: [8, 3, 5], ray: [500, 0, 0])
         precondition(restore.realign(aligned) && restore.mode == .locked)
         precondition(restore.sphere!.center == [633, -9, 5] && restore.sphere!.radius == 105)
@@ -68,6 +81,22 @@ struct PresetChecks {
         precondition(restore.roof.points[0] == [58, 3, 5, 1])
         precondition(restore.spill.facade?.center == [633, 3, 5] && restore.spill.pavement != nil)
         precondition(restore.spill.strength == 0.8 && !restore.correctionEnabled)
+        precondition(restore.pavementFinish == .wet && restore.glassFacades)
+        precondition(restore.spill.streetData.prefix(8).elementsEqual([0, 1, 0, 6, 1, -1, 2, -1]))
+        restore.editLighting(.facade)
+        restore.updateRegion(nil)
+        restore.editLighting(nil)
+        let wall = restore.spill.streetData
+        precondition(wall[0] == 0 && wall[2] == 1)
+        restore.beginAdjusting()
+        restore.setTurn(90)
+        precondition(restore.spill.streetData == wall)
+        let resized = PlacementParameters.companion.create(
+            distanceMeters: 625, diameterMeters: 105, elevationOffsetMeters: -12
+        )!
+        precondition(restore.adjust(resized) && restore.spill.streetData[4] == 2)
+        restore.cancel()
+        precondition(restore.spill.streetData == wall)
 
         let live = restore.sphere
         restore.setCorrection(true)
@@ -86,6 +115,7 @@ struct PresetChecks {
         precondition(SkylinePlacement(presetStore: store).presetStatus == .empty)
         restore.reset()
         precondition(restore.sphere == nil && restore.spill.strength == 0.8)
+        precondition(restore.pavementFinish == .dry && !restore.glassFacades)
 
         // Corruption, invalid UTF-8, an old version, and oversized input cannot publish a scene.
         let old = String(decoding: first, as: UTF8.self).replacingOccurrences(of: "\"version\":1", with: "\"version\":0")

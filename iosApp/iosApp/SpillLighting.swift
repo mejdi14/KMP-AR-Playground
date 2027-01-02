@@ -45,34 +45,65 @@ struct ProjectedPatch {
     var response = SIMD4<Float>.zero
 }
 
+/// Matches SpillLighting in Camera.metal. The fixed survey array is bound separately.
+struct SpillUniforms {
+    var facade = ProjectedPatch()
+    var pavement = ProjectedPatch()
+    var tint = SIMD4<Float>.zero
+    var footprint = simd_float3x3(diagonal: .zero)
+    var eye = SIMD4<Float>.zero
+    var showInfo = SIMD4<Float>.zero
+}
+
 struct SpillLighting {
     var facade: SpillPatch?
     var pavement: SpillPatch?
     var strength: Float = 0
     var editing: SpillSurface?
+    /// Header, then eight pairs of wall endpoints and height limits, in radii.
+    var street: [Float]?
+    static let emptyStreet = [Float](repeating: 0, count: 17 * 4)
 
-    // A ray's intersection with the horizontal plane at the foot of the
-    // building, in radius units. Never infer a ground surface from camera color.
-    private func footprint(_ clip: simd_float4x4, _ sphere: SphereInstance) -> simd_float3x3 {
-        guard pavement != nil, strength > 0 else { return simd_float3x3(diagonal: .zero) }
-        let model = (clip * sphere.model).columns
-        func xyw(_ p: SIMD4<Float>) -> SIMD3<Float> { [p.x, p.y, p.w] }
-        let bottom = model.3 + model.1 * (SphereMesh.defaultCut - SphereMesh.baseHeight)
-        let plane = simd_float3x3(xyw(model.0), xyw(model.2), xyw(bottom))
-        guard abs(plane.determinant) > 1e-5 else { return simd_float3x3(diagonal: .zero) }
-        return plane.inverse
+    var hasSurveyedWalls: Bool { streetData[1] > 0 }
+
+    var streetData: [Float] {
+        guard let street, street.count == Self.emptyStreet.count else { return Self.emptyStreet }
+        return street
     }
 
-    func uniforms(camera: CameraSnapshot, sphere: SphereInstance, display: SphereDisplay)
-    -> (ProjectedPatch, ProjectedPatch, SIMD4<Float>, simd_float3x3) {
+    func uniforms(camera: CameraSnapshot, sphere: SphereInstance, display: SphereDisplay, night: Float) -> SpillUniforms {
+        var result = SpillUniforms()
         let power = strength * display.emission
-        guard (facade != nil || pavement != nil), (strength > 0 || editing != nil) else {
-            return (ProjectedPatch(), ProjectedPatch(), .zero, simd_float3x3(diagonal: .zero))
-        }
+        let data = streetData
+        let marked = facade != nil || pavement != nil
+        // Marking both surfaces disables both automatic gains, but the same
+        // street coordinates still drive the artwork and the two mirrors.
+        let streetLit = night > 0 && power.isFinite && power > 0 && street?.count == data.count &&
+            (data[0] > 0 || (data[1] > 0 && data[2] > 0) || marked)
+        guard streetLit || (marked && (strength > 0 || editing != nil)) else { return result }
         let clip = camera.projection * camera.view
-        let wall = facade?.projected(clip, sphere: sphere, guide: editing == .facade)
-        let road = pavement?.projected(clip, sphere: sphere, guide: editing == .pavement)
+        if let facade { result.facade = facade.projected(clip, sphere: sphere, guide: editing == .facade) }
+        if let pavement { result.pavement = pavement.projected(clip, sphere: sphere, guide: editing == .pavement) }
         let tint = display.palette * (power.isFinite ? min(1, max(0, power)) : 0)
-        return (wall ?? ProjectedPatch(), road ?? ProjectedPatch(), SIMD4(tint, 1 + strength), footprint(clip, sphere))
+        result.tint = SIMD4(tint, 1 + strength)
+        guard streetLit || (pavement != nil && strength > 0) else { return result }
+
+        // Inverse ground projection gives (local X, local Z, 1) / clip W. Keep
+        // the reciprocal even above the horizon so walls can cross it.
+        let axes = sphere.streetAxes
+        let (right, up, front) = (axes * sphere.radius).columns
+        let bottom = sphere.center + up * (SphereMesh.defaultCut - SphereMesh.baseHeight)
+        func xyw(_ p: SIMD4<Float>) -> SIMD3<Float> { [p.x, p.y, p.w] }
+        let plane = simd_float3x3(xyw(clip * SIMD4(right, 0)), xyw(clip * SIMD4(front, 0)),
+                                  xyw(clip * SIMD4(bottom, 1)))
+        guard abs(plane.determinant) > 1e-5 else { return result }
+        result.footprint = plane.inverse
+        if streetLit {
+            let origin = camera.view.inverse.columns.3
+            let delta = SIMD3(origin.x, origin.y, origin.z) - sphere.center
+            result.eye = SIMD4(axes.transpose * delta / sphere.radius, night)
+            result.showInfo = [power, simd_dot(sphere.front, axes.columns.2), simd_dot(sphere.front, axes.columns.0), 0]
+        }
+        return result
     }
 }

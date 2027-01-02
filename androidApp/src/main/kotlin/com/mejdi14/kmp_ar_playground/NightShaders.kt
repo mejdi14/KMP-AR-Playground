@@ -2,10 +2,10 @@ package com.mejdi14.kmp_ar_playground
 
 /** Direction-space material shared by all quality tiers. Keep constants in sync with Sphere.metal. */
 internal object NightShaders {
-    private const val HEADER = """#version 300 es
+    const val HEADER = """#version 300 es
 precision highp float;
 precision highp sampler2D;
-out vec4 outputColor;
+layout(location=0) out vec4 outputColor;
 uniform bool lowRange;
 
 float saturate(float x) { return clamp(x, 0., 1.); }
@@ -24,14 +24,10 @@ vec4 energy(sampler2D source, vec2 uv) {
 }
 """
 
-    const val SPHERE = HEADER + """
-in vec4 surface;
-uniform vec4 viewer, material, eyes, palette, layers, motion;
+    private fun show(displaySource: String) = HEADER + """
+uniform vec4 material, eyes, palette, layers, motion;
 uniform mat3 face;
 uniform vec4 seeds[96];
-uniform sampler2D roof;
-uniform vec2 texel;
-uniform bool hasRoof, raw;
 
 // Directions in the original placement basis. No azimuth unwrap or UV pole.
 vec3 displayColor(vec3 n, float cut, vec3 palette) {
@@ -51,10 +47,16 @@ vec3 displayColor(vec3 n, float cut, vec3 palette) {
     return mix(blue, color, change);
 }
 
-vec3 characterColor(vec3 blue, vec3 n) {
+// Combine spatial filtering with the shutter travel normal to a moving contour.
+// The signed distance near a rounded edge changes at the radial rate of q.
+float edgeWidth(float aa, vec2 q, vec2 travel) {
+    float sweep = dot(q, travel) / max(length(q), 0.0001);
+    return sqrt(aa * aa + sweep * sweep);
+}
+
+vec3 characterColor(vec3 blue, vec3 p, vec3 travel) {
     // Two spherical caps centered at +/- 0.34 rad. Project onto each cap's
     // own tangent axes so the farther eye rolls naturally around the limb.
-    vec3 p = face * n;
     float side = p.x < 0.0 ? -1.0 : 1.0;
     vec2 axis = vec2(sin(0.34) * side, cos(0.34));
     float x = dot(p.xz, vec2(axis.y, -axis.x));
@@ -66,7 +68,10 @@ vec3 characterColor(vec3 blue, vec3 n) {
     float radius = min(extent.x, extent.y);
     vec2 q = abs(vec2(x, y)) - extent + radius;
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-    float aa = clamp(0.65 * fwidth(d), 0.002, 0.05);
+    float dx = dot(travel.xz, vec2(axis.y, -axis.x));
+    vec2 shift = vec2(dx, travel.y + smile * 7.6 * x * dx);
+    float aa = edgeWidth(clamp(0.65 * fwidth(d), 0.002, 0.05),
+                         max(q, 0.0), shift * sign(vec2(x, y)));
     float coverage = 1.0 - smoothstep(-aa, aa, d);
     // Cool bevel and a short crescent highlight on the upper-left shoulder.
     vec2 uv = vec2(x, y) / extent;
@@ -83,7 +88,7 @@ vec3 characterColor(vec3 blue, vec3 n) {
 // Rolled, curved opening with a recessed blue lens, mirrored brow, raised gasket
 // and brushed pearl housing. Sculpt the shape in direction space, including the
 // side hinge. The environment reflection stays high as the face turns underneath.
-vec3 visorColor(vec3 n, vec3 p, float aa) {
+vec3 visorColor(vec3 n, vec3 p, vec3 travel, float aa) {
     float top = smoothstep(-0.45, 0.83, n.y);
     vec3 pearl = mix(vec3(0.41, 0.52, 0.92), vec3(1.02, 1.03, 1.15), top);
     float band = abs(p.y + 0.18 * p.z - 0.66);
@@ -96,6 +101,10 @@ vec3 visorColor(vec3 n, vec3 p, float aa) {
     float y = p.y + 0.085 * side - 0.028;
     vec2 edge = vec2(side * 0.77, y * (1.0 + 0.18 * side));
     float d = length(edge) - 0.38;
+    float ds = side > 0.0 ? -travel.z : 0.0;
+    vec2 shift = vec2(0.77 * ds,
+        (travel.y + 0.085 * ds) * (1.0 + 0.18 * side) + 0.18 * y * ds);
+    float lensAA = edgeWidth(aa, edge, shift);
     float glint = pow(saturate(dot(n, normalize(vec3(0.55, 0.63, 0.52)))), 27.0);
     float strip = pow(saturate(1.0 - abs(n.x + 0.43) * 3.4), 2.0);
     vec3 chrome = vec3(0.032, 0.065, 0.38) +
@@ -106,17 +115,21 @@ vec3 visorColor(vec3 n, vec3 p, float aa) {
     vec3 gasket = mix(vec3(0.013, 0.016, 0.135), bevel,
                               smoothstep(0.002, 0.028, d) * (1.0 - smoothstep(0.116, 0.143, d)));
     vec3 casing = mix(gasket, shell * (0.66 + 0.34 * smoothstep(0.14, 0.185, d)),
-                             smoothstep(0.143 - aa, 0.143 + aa, d));
+                             smoothstep(0.143 - lensAA, 0.143 + lensAA, d));
     vec3 core = mix(vec3(0.065, 0.22, 1.04), vec3(0.035, 0.82, 1.18),
                              smoothstep(-0.22, 0.34, -y + 0.12 * p.z));
     float horizon = smoothstep(0.13, 0.14 + aa, p.y - 0.15 * n.z + 0.07 * n.x);
     vec3 lens = core * (0.49 + 0.5 * smoothstep(0.0, 0.26, -d)) +
         vec3(0.14, 0.25, 0.62) * (horizon * 0.47 + 0.65 * glint + 0.22 * strip);
-    vec3 result = mix(lens, casing, smoothstep(-0.022 - aa, aa, d));
-    float hub = length(vec2(p.z + 0.395, p.y + 0.067));
+    vec3 result = mix(lens, casing, smoothstep(-0.022 - lensAA, lensAA, d));
+    vec2 hinge = vec2(p.z + 0.395, p.y + 0.067);
+    float hub = length(hinge);
+    float hubAA = edgeWidth(aa, hinge, travel.zy);
+    float ringAA = max(0.008, hubAA);
     vec3 pin = mix(vec3(0.035, 0.075, 0.35), vec3(0.30, 0.69, 1.13),
-        smoothstep(0.051, 0.067, hub) * (1.0 - smoothstep(0.068, 0.083, hub)));
-    return mix(result, pin, 1.0 - smoothstep(0.097 - aa, 0.097 + aa, hub));
+        smoothstep(0.059 - ringAA, 0.059 + ringAA, hub) -
+        smoothstep(0.0755 - ringAA, 0.0755 + ringAA, hub));
+    return mix(result, pin, 1.0 - smoothstep(0.097 - hubAA, 0.097 + hubAA, hub));
 }
 
 vec2 rotatePair(vec2 p, float angle) {
@@ -188,7 +201,12 @@ vec3 formColor(vec3 n, float aa) {
             float depth = smoothstep(-0.82, 0.88, local.y - local.x * 0.36);
             vec2 spec = rotatePair(local - vec2(-0.31, 0.43), 0.54);
             float gleam = 1.0 - smoothstep(0.39, 1.0, length(spec * vec2(3.5, 7.7)));
-            float dotLight = 1.0 - smoothstep(0.046, 0.086, length(local - vec2(0.045, 0.54)));
+            // A circular smoothstep integrates to pi * (radius^2 + blur^2 / 5)
+            // until blur exceeds the radius. Keep that estimate at long range.
+            float blur = length(vec2(0.02, 0.65 * width));
+            float gain = (0.066 * 0.066 + 0.2 * 0.02 * 0.02) / (0.066 * 0.066 + 0.2 * blur * blur);
+            float dotLight = gain * (1.0 - smoothstep(0.066 - blur, 0.066 + blur,
+                length(local - vec2(0.045, 0.54))));
             vec3 glass = color * (0.69 + 0.38 * depth + rim * 0.27) +
                 0.14 * depth * depth + rim * 0.21 + 0.88 * gleam + 0.64 * dotLight;
             result = mix(result, glass * (0.68 + 0.20 * k), 1.0 - smoothstep(-width, width, d));
@@ -197,8 +215,14 @@ vec3 formColor(vec3 n, float aa) {
     return result;
 }
 
+""" + displaySource + """
+
+uniform sampler2D globe;
 vec3 showColor(vec3 n) {
     float aa = clamp(0.64 * length(fwidth(n)), 0.001, 0.04);
+    if (material.w > 0.0) {
+        return artwork(int(material.w), n, face * n, eyes.xyz, palette.w, aa, globe);
+    }
     // The forms rise from the base, then drain back down to it.
     float forms = layers.z;
     if (motion.z == 0.0) forms = smoothstep(0.0, 0.42, forms - 0.29 * (1.0 + n.y));
@@ -207,14 +231,42 @@ vec3 showColor(vec3 n) {
     if (layers.z < 1.0 && layers.y < 1.0) {
         vec3 blue = displayColor(n, material.y, layers.z > 0.0 || layers.y > 0.0
             ? vec3(0.025, 0.29, 1.0) : palette.rgb);
+        vec3 p = face * n;
+        // Inverse yaw about building up in face space. Approximate a 1/90 s
+        // exposure with a symmetric smoothstep, capped at 0.04 rad per side.
+        vec3 travel = cross(p, face[1]) * clamp(motion.w / 144.0, -0.04, 0.04);
         vec3 base = layers.x > 0.0 ?
-            mix(blue, visorColor(n, face * n, aa), layers.x) : blue;
-        color = characterColor(base, n) * (1.0 - forms - streaks);
+            mix(blue, visorColor(n, p, travel, aa), layers.x) : blue;
+        color = characterColor(base, p, travel) * (1.0 - forms - streaks);
     }
     if (streaks > 0.0) color += streakColor(n, motion.x, aa) * streaks;
     if (forms > 0.0) color += formColor(n, aa) * forms;
     return color;
 }
+"""
+
+    // The full-screen triangle samples texel centers from the cut to the crown.
+    // Store bounded linear light before filtering. The composite applies power once.
+    fun showMap(displaySource: String) = show(displaySource) + """
+in vec2 uv;
+void main() {
+    float a = 6.28318530718 * (uv.x - 0.5);
+    float y = mix(-0.36, 1.0, uv.y);
+    float r = sqrt(max(0.0, 1.0 - y*y));
+    vec3 n = vec3(sin(a)*r, y, cos(a)*r);
+    vec3 c = linearRGB(max(showColor(n), 0.0));
+    vec3 excess = max(c - 0.75, 0.0);
+    outputColor = vec4(min(c, 0.75) + excess / (1.0 + 4.0 * excess), 1.0);
+}
+"""
+
+    fun sphere(displaySource: String) = show(displaySource) + """
+in vec4 surface;
+layout(location=1) out float emitter;
+uniform vec4 viewer;
+uniform sampler2D roof;
+uniform vec2 texel;
+uniform bool hasRoof, raw;
 
 vec3 plinthColor(vec3 p, vec3 mat, vec3 palette) {
     float down = (mat.y - p.y) / mat.z;
@@ -249,17 +301,7 @@ vec4 shadeBuilding() {
     float incidence = saturate(dot(n, eye));
     vec3 housing = vec3(0.018, 0.022, 0.035) + vec3(0.034, 0.039, 0.05)
         * saturate(0.48 + 0.42 * n.y - 0.22 * n.x + 0.18 * (1.0 - incidence));
-    // The seams stay attached to the structure while content moves over it.
-    // Projected derivatives suppress the pattern at grazing angles and at range.
-    float latitude = asin(clamp(n.y, -0.99999, 0.99999));
-    vec2 radial = n.xz / max(0.001, length(n.xz));
-    float span = length(fwidth(radial));
-    float longitude = atan(n.x, n.z + 1e-7);
-    float vertical = smoothstep(0.84, 1.0, cos(96.0 * longitude))
-        * (1.0 - smoothstep(0.008, 0.026, span)) * smoothstep(0.08, 0.32, length(n.xz));
-    float rows = 1.0 - smoothstep(0.003, 0.011, fwidth(latitude));
-    float horizontal = smoothstep(0.66, 1.0, cos(260.0 * latitude)) * rows;
-    float panels = 1.0 - 0.018 * vertical - 0.016 * horizontal;
+    float panels = ledSurface(n, incidence);
     float skirt = smoothstep(0.0, 0.045, n.y - material.y);
     float falloff = (0.71 + 0.29 * smoothstep(0.0, 0.82, incidence)) * (0.84 + 0.16 * skirt);
     vec3 lit = showColor(n) * falloff;
@@ -267,13 +309,16 @@ vec4 shadeBuilding() {
 }
 
 void main() {
+    emitter = 1.;
     vec4 color = shadeBuilding();
     if (raw) {
         outputColor = color;
         return;
     }
     vec4 shell = vec4(linearRGB(max(color.rgb, 0.0)), 1.0);
-    if (surface.w <= 0.5) {
+    // Only the procedural shell lies on a unit sphere. The fitted GLB
+    // uses its own silhouette, including the wider upper shoulders.
+    if (abs(surface.w) < 0.5) {
         vec3 offset = cross(surface.xyz, normalize(viewer.xyz - surface.xyz));
         float inside = 1.0 - dot(offset, offset);
         shell *= smoothstep(0.0, max(1e-6, fwidth(inside)), inside);
@@ -282,6 +327,72 @@ void main() {
     outputColor = packEnergy(shell);
 }
 """
+
+    // Joint bilateral interpolation of decisions. Compare each tap before
+    // interpolation, never invent a surface between a finger and the skyline.
+    const val FOREGROUND = """#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D evidence, camera;
+uniform bool surfacePass, guided;
+uniform vec2 pixel;
+uniform vec3 leftEdge, rightEdge;
+out vec4 color;
+
+float ordered(vec4 s) {
+    if (!surfacePass || s.b == 0.) return s.r;
+    float realZ = s.b * 10.2;
+    float band = .04 + .035 * realZ;
+    return s.r * smoothstep(-band, band, 1. / gl_FragCoord.w - realZ);
+}
+vec2 vote(vec4 s, float weight, float y) {
+    float diff = guided ? (s.g - y) * 18. : 0.;
+    float w = weight / (1. + diff*diff);
+    return vec2(ordered(s)*w, w);
+}
+void main() {
+    vec2 p = gl_FragCoord.xy * pixel;
+    vec3 ndc = vec3(p*2.-1.,1.);
+    if (dot(ndc,leftEdge) > 0. && dot(ndc,rightEdge) > 0.) {
+        color = vec4(0.);
+        return;
+    }
+    ivec2 last = textureSize(evidence,0) - 1;
+    vec2 pos = p * vec2(last + 1) - .5;
+    ivec2 i = ivec2(floor(pos));
+    vec4 a = texelFetch(evidence,clamp(i,ivec2(0),last),0);
+    vec4 b = texelFetch(evidence,clamp(i+ivec2(1,0),ivec2(0),last),0);
+    vec4 c = texelFetch(evidence,clamp(i+ivec2(0,1),ivec2(0),last),0);
+    vec4 d = texelFetch(evidence,clamp(i+1,ivec2(0),last),0);
+    if (!surfacePass && a.r == b.r && a.r == c.r && a.r == d.r) {
+        color = vec4(1.-a.r);
+        return;
+    }
+    float y = .063 + .859 * dot(texelFetch(camera, ivec2(gl_FragCoord.xy), 0).rgb,vec3(.299,.587,.114));
+    vec2 f = fract(pos);
+    vec2 sum = vote(a,(1.-f.x)*(1.-f.y),y) + vote(b,f.x*(1.-f.y),y)
+             + vote(c,(1.-f.x)*f.y,y) + vote(d,f.x*f.y,y);
+    color = vec4(1.-smoothstep(.1,.9,sum.x/sum.y));
+}"""
+
+    const val DIAGNOSTIC = """#version 300 es
+precision highp float;
+in vec2 uv;
+uniform highp sampler2D camera, samplesMap, mask;
+uniform int layer;
+out vec4 color;
+void main() {
+    vec3 rgb = texture(camera, uv).rgb;
+    vec3 data = texture(samplesMap, uv).rgb;
+    float z = layer == 2 ? data.r : data.g;
+    vec3 heat = mix(vec3(1.,.23,0.), vec3(0.,.6,1.), sqrt(z));
+    float strength = z > 0. ? (layer == 2 ? 1. : data.b) : 0.;
+    if (layer == 4) {
+        heat = vec3(.1,1.,.25);
+        strength = 1.-texture(mask,uv).r;
+    }
+    color = vec4(mix(rgb,heat,.65*strength),1.);
+}"""
 
     const val ROOF_VERTEX = """#version 300 es
 uniform vec4 corners[32];
@@ -318,25 +429,31 @@ void main() {
 
     const val REDUCE = HEADER + """
 in vec2 uv;
-uniform sampler2D source;
-uniform bool first;
+uniform sampler2D source, emitters;
+uniform bool first, mixedScene;
+vec3 bloomSample(vec2 p) {
+    vec3 c = energy(source, p).rgb;
+    if (first && mixedScene) c *= texture(emitters, p).r;
+    return c;
+}
 void main() {
     vec2 d = 1.0 / vec2(textureSize(source, 0));
-    vec3 c = (energy(source, uv + d).rgb + energy(source, uv - d).rgb
-            + energy(source, uv + vec2(d.x, -d.y)).rgb
-            + energy(source, uv + vec2(-d.x, d.y)).rgb) * 0.25;
+    vec3 c = (bloomSample(uv + d) + bloomSample(uv - d)
+            + bloomSample(uv + vec2(d.x, -d.y))
+            + bloomSample(uv + vec2(-d.x, d.y))) * 0.25;
     if (first) c *= smoothstep(0.055, 0.40, max(max(c.r, c.g), c.b));
     else c = mix(c, energy(source, uv).rgb, 0.35);
     outputColor = packEnergy(vec4(c, 1.));
 }
 """
 
-    fun composite(scanSource: String) = HEADER + scanSource + """
-uniform vec4 scan[15];
+    fun composite(scanSource: String, streetSource: String) = HEADER + scanSource + "\n" + streetSource + """
+uniform vec4 scan[2];
 in vec2 uv;
-uniform sampler2D camera, building, tight, wide, roof;
+uniform sampler2D camera, building, tight, wide, roof, showMap;
 uniform bool hasRoof;
 uniform vec4 optics, tint;
+uniform vec4 streetEye, street[17], showInfo;
 uniform mat3 wall, road, footprint;
 uniform vec4 wallResponse, roadResponse;
 
@@ -353,10 +470,18 @@ vec3 response(vec3 ndc, mat3 projection, vec4 gain) {
     return vec3(weight * facing * gain.z, guide, weight);
 }
 
-vec3 composite(vec3 rgb) {
+vec3 composite(vec3 rgb, vec3 original) {
     float visibility = hasRoof ? texelFetch(roof, ivec2(gl_FragCoord.xy), 0).r : 1.;
     if (visibility == 0.) return rgb;
-    vec4 shell = energy(building, uv);
+    // Resolve premultiplied samples together so thin silhouettes retain coverage.
+    vec4 shell;
+    if (optics.w > 1.5) {
+        vec2 d = 0.375 * (1.0 / vec2(textureSize(building, 0)));
+        shell = 0.25 * (energy(building, uv + d) + energy(building, uv - d)
+                     + energy(building, uv + vec2(-d.x, d.y)) + energy(building, uv + vec2(d.x, -d.y)));
+    } else {
+        shell = energy(building, uv);
+    }
     vec3 glow = vec3(0.);
     if (optics.x > 0.) {
         // The soft outer lobe comes from the low-resolution shell only.
@@ -368,19 +493,21 @@ vec3 composite(vec3 rgb) {
                 + energy(wide, uv + vec2(d.x, -d.y)).rgb + energy(wide, uv + vec2(-d.x, d.y)).rgb;
             scatter = mix(scatter, halo * 0.25, 0.58);
         }
-        glow = mix(energy(tight, uv).rgb, scatter, 0.63) * (0.25 * optics.x);
+        glow = mix(energy(tight, uv).rgb, scatter, optics.w > 1.5 ? 0.49 : 0.63) * (0.25 * optics.x);
     }
     float contact = 0.0;
     vec2 spill = vec2(0.0);
     vec4 marked = vec4(0.0);
+    vec3 ndc = vec3(uv * 2.0 - 1.0, 1.0);
+    bool live = showInfo.w > 0. && showInfo.x > 0.;
+    bool streetLit = streetEye.w > 0. && shell.a == 0. && optics.y > 0. &&
+                     (live || any(greaterThan(tint.rgb, vec3(0.))));
     if (tint.w > 0.0 && shell.a == 0.0) {
-        vec3 ndc = vec3(uv * 2.0 - 1.0, 1.0);
         vec3 wallLight = response(ndc, wall, wallResponse);
         vec3 ground = response(ndc, road, roadResponse);
         // Weighted diffuse responses in xy, raw mirror feathers in zw.
         marked = vec4(wallLight.x, ground.x, wallLight.z, ground.z);
-        // Keep deep gaps and luminous windows intact. Only the user's
-        // pavement region can receive a contact shadow or grazing reflection.
+        // Keep the manual contact shadow and guides with either light source.
         float value = max(max(rgb.r, rgb.g), rgb.b);
         float receiver = smoothstep(0.026, 0.11, value) * (1.0 - smoothstep(0.38, 0.77, value));
         if (ground.x > 0.0) {
@@ -390,34 +517,54 @@ vec3 composite(vec3 rgb) {
                 float radius = length(local);
                 float penumbra = 1.0 - smoothstep(0.91, 1.34, radius);
                 contact = penumbra * receiver * saturate(ground.x * 2.5) * (tint.w - 1.0);
-                float streak = 1.0 / (1.0 + 2.8 * local.x * local.x);
-                ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
+                if (!live) {
+                    float streak = 1.0 / (1.0 + 2.8 * local.x * local.x);
+                    ground.x *= (1.0 - 0.90 * penumbra) * (0.9 + 1.12 * streak);
+                }
             }
         }
         spill.y = max(wallLight.y, ground.y);
-        spill.x = max(1.18 * marked.x, ground.x) * receiver;
+        if (!live) spill.x = max(1.18 * wallLight.x, ground.x) * receiver;
     }
-    if (shell.a == 0. && !any(greaterThan(glow, vec3(0.))) && spill == vec2(0.)) return rgb;
+    bool empty = shell.a == 0. && !any(greaterThan(glow, vec3(0.))) && spill == vec2(0.) && contact == 0.;
+    if (empty && !streetLit) return rgb;
 
     if (shell.a > 0.) {
         shell.rgb /= shell.a;
         shell.a = saturate(shell.a / visibility);
-        if (optics.w > 0.) {
+        if (optics.w == 1.0) {
             vec2 d = 0.75 / vec2(textureSize(building, 0));
             vec4 soft = energy(building, uv + d) + energy(building, uv - d)
                       + energy(building, uv + vec2(-d.x, d.y)) + energy(building, uv + vec2(d.x, -d.y));
-            shell.rgb = mix(shell.rgb, soft.rgb / max(0.001, soft.a), 0.55);
+            shell.rgb = mix(shell.rgb, soft.rgb / max(0.001, soft.a), 0.32);
         }
         vec3 radiance = shell.rgb * 1.30 + vec3(0.014, 0.017, 0.026) * optics.z;
         vec3 excess = max(radiance - 0.68, 0.);
-        shell.rgb = min(radiance, 0.68) + excess / (1. + excess / 0.32);
+        vec3 mapped = min(radiance, 0.68) + excess / (1.0 + excess / 0.32);
+        // Blend toward a shared RGB gain to retain saturation in bright signage.
+        float peak = max(max(radiance.r, radiance.g), radiance.b);
+        float gain = max(max(mapped.r, mapped.g), mapped.b) / max(peak, 0.0001);
+        shell.rgb = mix(mapped, radiance * gain, 0.36 * smoothstep(0.68, 1.55, peak));
     }
 
     vec3 scene = linearRGB(rgb);
     vec3 lit = scene * (1.0 - 0.78 * contact);
-    if (spill.x > 0.) {
-        float gray = dot(scene, vec3(0.2126, 0.7152, 0.0722));
-        vec3 bounce = tint.rgb * spill.x * 8.0 * mix(scene, vec3(gray), 0.62);
+    if (streetLit || spill.x > 0.) {
+        vec3 bounce = vec3(0.);
+        if (streetLit) {
+            // During the reveal, classify the original street before the scan's blue dimming.
+            vec3 raw = scan[0].x > 0. ? linearRGB(original) : scene;
+            if (live) {
+                bounce = streetShow(original, raw, footprint * ndc, streetEye, street, showMap, showInfo, marked);
+            } else {
+                bounce = streetBounce(original, raw, footprint * ndc, streetEye, street, tint.rgb);
+            }
+            if (empty && !any(greaterThan(bounce, vec3(0.)))) return rgb;
+        }
+        if (spill.x > 0.) {
+            float gray = dot(scene, vec3(0.2126, 0.7152, 0.0722));
+            bounce = max(bounce, tint.rgb * spill.x * 8.0 * mix(scene, vec3(gray), 0.62));
+        }
         lit += (1. - scene) * bounce / (1. + bounce);
     }
     lit = mix(lit, vec3(0.50, 0.86, 1.), 0.77 * spill.y);
@@ -435,22 +582,12 @@ vec3 composite(vec3 rgb) {
 void main() {
     vec3 rgb = texelFetch(camera, ivec2(gl_FragCoord.xy), 0).rgb;
     if (scan[0].x <= 0.) {
-        outputColor = vec4(composite(rgb), 1.);
+        outputColor = vec4(composite(rgb, rgb), 1.);
         return;
     }
-    vec2 p = vec2(gl_FragCoord.x, scan[0].y - gl_FragCoord.y);
-    float contrast = 0.;
-    if (scan[1].x > 0.) {
-        vec2 delta = 2.5 / scan[0].xy;
-        for (int i = 0; i < 4; i++) {
-            vec2 d = i < 2 ? vec2(delta.x, 0.) : vec2(0., delta.y);
-            vec3 diff = rgb - textureLod(camera, uv + (i % 2 == 1 ? d : -d), 0.).rgb;
-            contrast = max(contrast, abs(dot(diff, vec3(.299,.587,.114))));
-        }
-    }
-    float reveal = revealMask(p, scan);
-    vec3 wire = scanColor(rgb, p, contrast, scan);
-    outputColor = vec4(reveal > 0. ? mix(wire, composite(rgb), reveal) : wire, 1.);
+    float reveal = revealMask(vec2(gl_FragCoord.x, scan[0].y - gl_FragCoord.y), scan);
+    vec3 backdrop = scanColor(rgb, scan);
+    outputColor = vec4(reveal > 0. ? mix(backdrop, composite(backdrop, rgb), reveal) : backdrop, 1.);
 }
 """
 }

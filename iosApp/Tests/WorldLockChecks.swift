@@ -93,17 +93,56 @@ struct WorldLockChecks {
         checkTracking(start, selection)
         precondition(!controller.place(selection))
         controller.updateTracking(.tracking)
+        precondition(changes > 0)
+        controller.manual()
+        let beforePlacement = changes
         precondition(controller.mode == .aiming && controller.place(selection))
-        precondition(changes == 2)
+        precondition(changes > beforePlacement)
         precondition(controller.mode == .adjusting)
+        precondition(controller.spill.strength == 0.25 && controller.spill.street?.count == 68)
+        precondition(controller.spill.streetData.prefix(4).elementsEqual([1, 0, 0, 0]))
         precondition(controller.parameters!.diameterMeters == replay.diameterMeters &&
                      controller.parameters!.distanceMeters == replay.distanceMeters)
         controller.cancel()
-        precondition(controller.mode == .aiming && controller.sphere == nil)
+        precondition(controller.mode == .aiming && controller.sphere == nil && controller.spill.street == nil)
         precondition(controller.place(selection))
         let fixed = controller.sphere!
         controller.lock()
         precondition(controller.mode == .locked && !controller.place(select(.zero)!))
+        let beforeAddition = changes
+        let street = controller.spill.streetData
+        let anchor = controller.anchorPoint
+        controller.model = .unit01
+        precondition(changes > beforeAddition && controller.model.credit != nil)
+        precondition(controller.mode == .aiming && controller.addingModel && controller.sphere == nil)
+        precondition(controller.instances[.sphere] == fixed && controller.anchorPoint == anchor)
+        precondition(controller.place(select(.zero)!))
+        controller.setTurn(35)
+        controller.lock()
+        let unit = controller.instances[.unit01]!
+        precondition(unit.center != fixed.center && controller.instances[.sphere] == fixed)
+        precondition(controller.spill.streetData == street && controller.anchorPoint == anchor)
+        controller.setAligning(true)
+        precondition(!controller.aligning)
+        controller.model = .sphere
+        precondition(controller.mode == .locked && controller.sphere == fixed && controller.turn == 0)
+        controller.model = .unit01
+        precondition(controller.sphere == unit && controller.turn == 35)
+        controller.beginAdjusting()
+        controller.setTurn(80)
+        precondition(controller.sphere != unit && controller.instances[.sphere] == fixed)
+        controller.cancel()
+        precondition(controller.sphere == unit && controller.turn == 35)
+        controller.model = .shinji
+        precondition(controller.place(select(CGPoint(x: 120, y: 120))!))
+        precondition(controller.instances.count == 3)
+        controller.updateTracking(.limited)
+        controller.updateTracking(.tracking)
+        precondition(controller.mode == .adjusting && controller.instances[.unit01] == unit)
+        controller.cancel()
+        precondition(controller.model == .unit01 && controller.instances.count == 2)
+        controller.removeSelectedModel()
+        precondition(controller.model == .sphere && controller.instances.count == 1 && controller.sphere == fixed)
         controller.setStyle(.lightShow)
         precondition(controller.display(at: 10).emission == 0)
         let spin = controller.display(at: 38)
@@ -118,7 +157,10 @@ struct WorldLockChecks {
         controller.togglePlayback()
         controller.updateTracking(.interrupted)
         controller.updateTracking(.tracking)
-        precondition(controller.playbackPaused && controller.display(at: 64).motion == spin.motion)
+        var paused = spin.motion
+        precondition(paused.w > 0)
+        paused.w = 0 // Freeze at the same spin phase with the shutter filter off.
+        precondition(controller.playbackPaused && controller.display(at: 64).motion == paused)
         controller.togglePlayback()
         precondition(controller.display(at: 80).motion == spin.motion)
         precondition(controller.display(at: 87).layers.z == 1)
@@ -146,8 +188,10 @@ struct WorldLockChecks {
         precondition(controller.selectedRegion == nil)
         controller.markRecipient(select()!)
         precondition(controller.spill.pavement != nil && controller.sphere == fixed)
+        precondition(controller.spill.streetData[0] == 0)
         controller.updateRegion(nil)
         precondition(controller.spill.pavement == nil && controller.spill.facade != nil)
+        precondition(controller.spill.streetData[0] == 1)
         controller.markRoof(selection)
         precondition(controller.roof.points.isEmpty)
         controller.editRoof(true)
@@ -182,10 +226,10 @@ struct WorldLockChecks {
         precondition(controller.adjust(distance))
         let diameter = PlacementAdjustment.diameter.updating(controller.parameters!, to: 205)!
         precondition(controller.adjust(diameter))
-        let elevation = PlacementAdjustment.elevation.updating(controller.parameters!, to: -12)!
-        precondition(controller.adjust(elevation))
-        precondition(PlacementAdjustment.elevation.updating(elevation, to: .infinity) == nil)
-        let expected = home + (fixed.center - home) * 1.25 + SIMD3(0, -12, 0)
+        precondition(PlacementAdjustment.diameter.updating(diameter, to: .infinity) == nil)
+        // Resizing keeps the base standing on the tapped point.
+        let lift = Float(102.5 * SphereProfile.shared.CENTER_ABOVE_GROUND)
+        let expected = home + (fixed.center - home) * 1.25 + SIMD3(0, lift, 0)
         precondition(simd_distance(expected, controller.sphere!.center) < 0.001 && controller.sphere!.radius == 102.5)
         precondition(simd_distance(fixed.front, controller.sphere!.front) < 1e-6)
         controller.cancel()
@@ -198,8 +242,14 @@ struct WorldLockChecks {
         let device = MTLCreateSystemDefaultDevice()!
         let queue = device.makeCommandQueue()!
         let source = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
-        let library = try device.makeLibrary(source: source, options: nil)
-        let pass = try SpherePass(device: device, library: library)
+        let directory = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+        let displays = try String(contentsOf: directory.appendingPathComponent("../../shaders/Displays.h"), encoding: .utf8)
+        let expanded = source.replacingOccurrences(of: #"#include "../../shaders/Displays.h""#, with: displays)
+        let library = try device.makeLibrary(source: expanded, options: nil)
+        let pass = try SpherePass(device: device, library: library, meshURL: nil)
+        let asset = directory.appendingPathComponent("Models/MputtoSphere.bin")
+        let imported = try SpherePass(device: device, library: library, meshURL: asset)
+        var importedInitial = [UInt32]()
         let hidden = render(pass, queue, start, fixed, visibility: 0)
         precondition(hidden.allSatisfy { $0 == 0 })
         try checkShell(pass, queue, fixed)
@@ -216,13 +266,18 @@ struct WorldLockChecks {
             let sphere = controller.sphere!
             precondition(controller.mode == .locked && sphere == fixed)
             let pixels = render(pass, queue, camera, sphere)
+            let candidate = render(imported, queue, camera, sphere)
+            precondition(candidate.allSatisfy { $0 == 0 } == pixels.allSatisfy { $0 == 0 })
             if index == 0 {
+                precondition(candidate != pixels)
+                importedInitial = candidate
                 initial = pixels
                 try pixels.withUnsafeBytes { bytes in
                     try Data(bytes).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
                 }
             }
             if index == replay.frames.count - 1 {
+                precondition(candidate == importedInitial, "Imported mesh moved on return")
                 precondition(pixels == initial, "Pan return changed the unanimated frame")
             }
 
@@ -265,6 +320,7 @@ struct WorldLockChecks {
         controller.setCorrection(true)
         controller.reset()
         precondition(!controller.correctionEnabled && !controller.aligning)
+        precondition(controller.spill.street == nil)
         precondition(controller.spill.facade == nil && controller.settings.spillStrength == 0.88)
         precondition(controller.roof.points.isEmpty && !controller.canUndoRoofline)
         precondition(controller.sphere == nil && controller.mode == .scanning)
@@ -282,13 +338,13 @@ struct WorldLockChecks {
         let centered = SphereInstance(center: [c.x, c.y, c.z], radius: 80, origin: home)
         let lit = render(pass, queue, camera, centered)
         let dark = render(pass, queue, camera, centered, display: SphereDisplay(emission: 0))
-        // Front meridian on a 500 m axis. The cut projects at y=627 and the foot at y=648.
+        // Front meridian on a 500 m axis. The cut projects at y=605 and the foot at y=619.
         let upper = lit[365 * 1920 + 940]
-        let cyan = lit[620 * 1920 + 940]
-        let base = lit[638 * 1920 + 940]
+        let cyan = lit[598 * 1920 + 940]
+        let base = lit[612 * 1920 + 940]
         precondition(upper & 255 > 170 && (upper >> 8) & 255 < 145)
         precondition(cyan & 255 > 190 && (cyan >> 8) & 255 > 195)
-        precondition(base >> 24 == 255 && base & 255 < 95 && lit[652 * 1920 + 940] == 0)
+        precondition(base >> 24 == 255 && base & 255 < 95 && lit[622 * 1920 + 940] == 0)
         for i in lit.indices {
             precondition(lit[i] >> 24 == dark[i] >> 24)
             precondition(dark[i] & 255 < 45 && (dark[i] >> 8) & 255 < 45 && (dark[i] >> 16) & 255 < 45)
@@ -301,7 +357,7 @@ struct WorldLockChecks {
             precondition(pixels.allSatisfy { $0 == 0 || (127...128).contains($0 >> 24) })
         }
         let underside = render(pass, queue, below, centered)
-        precondition(underside[390 * 1920 + 940] >> 24 == 255 && underside[390 * 1920 + 940] & 255 < 20)
+        precondition(underside[360 * 1920 + 940] >> 24 == 255 && underside[360 * 1920 + 940] & 255 < 20)
         if CommandLine.arguments.count > 2 {
             let root = URL(fileURLWithPath: CommandLine.arguments[2]).deletingPathExtension()
             for (name, pixels) in [("blackout", dark), ("above", render(pass, queue, above, centered)),
@@ -368,14 +424,15 @@ struct WorldLockChecks {
                 continue
             }
 
-            // Count red-rich white columns separately from the blue gradient.
+            // White eyes have both red and blue, unlike the cyan rim and warm base lights.
             var widths = [Int]()
             var previous = false
             var height = 0
             for x in 740...1140 {
                 var count = 0
-                for y in 335...625 where (pixels[y * 1920 + x] >> 16) & 255 > 155 {
-                    count += 1
+                for y in 335...625 {
+                    let pixel = pixels[y * 1920 + x]
+                    if (pixel >> 16) & 255 > 155 && pixel & 255 > 155 { count += 1 }
                 }
                 if count > 0 {
                     if !previous { widths.append(0) }
@@ -440,6 +497,10 @@ struct WorldLockChecks {
         let fixed = model.sphere!
         sample(.normal, 1.3)
         precondition(health.visibility == 1)
+        precondition(health.canRedraw(1.3, now: 1.32))
+        precondition(!health.canRedraw(1.3, now: 1.39))
+        precondition(!health.canRedraw(1.29, now: 1.32))
+        precondition(health.lastFrame == 1.3)
         for t in [Double.nan, .infinity, 1.1, 1.3, 1.6] {
             precondition(!health.accepts(t, now: 1.31))
         }
@@ -473,6 +534,7 @@ struct WorldLockChecks {
         precondition(!sample(.normal, 21).offerRecalibration && model.mode == .locked)
 
         health.lose(.interrupted, now: 22)
+        precondition(!health.canRedraw(health.lastFrame!, now: health.lastFrame!))
         precondition(poll(22).coverCamera && model.tracking == .interrupted)
         precondition(!health.accepts(22.1, now: 22.1))
         health = TrackingHealth(now: 23)
@@ -531,9 +593,10 @@ struct WorldLockChecks {
         var left = tangent(Double(c.x), lens.cx, lens.fx, -1), right = tangent(Double(c.x), lens.cx, lens.fx, 1)
         let top = tangent(Double(-c.y), lens.cy, lens.fy, -1)
         var bottom = 0.0
-        let cut = Double(SphereMesh.defaultCut)
+        let cut = -0.36
+        let height = 2 * 366.0 / 516.0 - 1 + cut
         let edge = sqrt(1 - cut * cut)
-        let profile = [(0.054, 0.006), (0.054, 0.020), (0.039, 0.081), (0.020, 0.095)]
+        let profile = [(0.054, 0.006), (0.054, 0.020), (0.039, height - 0.014), (0.020, height)]
         for (flare, drop) in profile {
             for i in 0..<720 {
                 let angle = Double.pi * Double(i) / 360

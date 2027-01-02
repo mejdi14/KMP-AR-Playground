@@ -22,9 +22,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private val Amber = Color(0xffffb34d)
+
 private enum class Panel { HOME, SHOW, PRESET, CLEAN }
 private enum class Confirm(val action: String) {
-    CLEAR("Clear current skyline"), REPLACE("Replace saved skyline"), DELETE("Delete saved skyline")
+    CLEAR("Clear all models and restart scanning"), REMOVE("Remove selected model"),
+    REPLACE("Replace saved skyline"), DELETE("Delete saved skyline")
 }
 
 @Composable
@@ -39,9 +42,9 @@ internal fun BoxScope.SkylineControls(
         snapshotFlow { scale?.scaleFactor == 0f }.collect { state.reduceMotion(it) }
     }
     var panel by remember(scene.mode) {
-        mutableStateOf(if (scene.scanPhase == ScanPhase.REVEALING) Panel.CLEAN else Panel.HOME)
+        mutableStateOf(if (scene.scanPhase == BlueprintPhase.REVEALING) Panel.CLEAN else Panel.HOME)
     }
-    var confirm by remember(scene.mode) { mutableStateOf<Confirm?>(null) }
+    var confirm by remember(scene.mode, scene.model) { mutableStateOf<Confirm?>(null) }
     val context = LocalContext.current.applicationContext
     val store = remember(context) { AndroidPreset(context.noBackupFilesDir) }
     val scope = rememberCoroutineScope()
@@ -73,8 +76,8 @@ internal fun BoxScope.SkylineControls(
     }
     val editing = scene.roofGuide || scene.spillGuide != null
     val choosing = scene.aligning || scene.mode == InteractionMode.AIMING
-    fun center() = state.aimAt(0.5f, 0.5f, surface.currentViewport(), System.nanoTime())
-    BackHandler(choosing || editing || panel != Panel.HOME || scene.mode == InteractionMode.ADJUSTING) {
+    fun center() = state.aimAt(0.5f, 0.5f, surface.currentViewport(), System.nanoTime(), scene.alignmentRevision)
+    BackHandler(choosing || editing || scene.addingModel || panel != Panel.HOME || scene.mode == InteractionMode.ADJUSTING) {
         when {
             editing -> state.guides()
             panel != Panel.HOME -> panel = Panel.HOME
@@ -94,12 +97,13 @@ internal fun BoxScope.SkylineControls(
         }
         return
     }
+    if (panel == Panel.SHOW) Text("+", Modifier.align(Alignment.Center), color = Color.Yellow)
     if (choosing || editing) {
-        Box(Modifier.fillMaxSize().pointerInput(scene.mode, scene.aligning, scene.roofGuide, scene.selected, scene.spillGuide) {
+        Box(Modifier.fillMaxSize().pointerInput(scene.mode, scene.alignmentRevision, scene.roofGuide, scene.selected, scene.spillGuide) {
             detectTapGestures {
                 val viewport = surface.currentViewport()
                 if (size.width == viewport.width && size.height == viewport.height) {
-                    state.aimAt(it.x / size.width, it.y / size.height, viewport, System.nanoTime())
+                    state.aimAt(it.x / size.width, it.y / size.height, viewport, System.nanoTime(), scene.alignmentRevision)
                 }
             }
         })
@@ -116,14 +120,21 @@ internal fun BoxScope.SkylineControls(
         val dock = if (landscape) Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * .42f)
             else Modifier.align(Alignment.BottomCenter).heightIn(max = maxHeight * .42f).widthIn(max = 440.dp)
         Surface(dock, color = Color(0xF2111824), shape = MaterialTheme.shapes.large) {
-            key(panel, scene.mode, scene.aligning, scene.roofGuide, scene.spillGuide) {
+            key(panel, scene.mode, scene.model, scene.aligning, scene.roofGuide, scene.spillGuide) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (scene.tapFailed) Notice("Couldn’t place there. Hold steady and try again.")
+                    if (panel == Panel.HOME && !editing && !scene.aligning && scene.mode != InteractionMode.RECOVERING) {
+                        ModelPicker(scene, state)
+                    }
+                    if (scene.tapFailed) Notice(
+                        if (scene.mode == InteractionMode.AIMING && !scene.aligning)
+                            "Couldn’t place there. Hold steady and tap the ground, below the horizon."
+                        else "Couldn’t place there. Hold steady and try again."
+                    )
                     when {
                         choosing -> {
-                            Notice(if (scene.aligning) "Tap the original landmark before any elevation adjustment."
-                                else "Tap a skyline landmark to place the sphere.")
+                            Notice(if (scene.aligning) "Tap the original landmark."
+                                else "Tap the ground to place ${scene.model.title}.")
                             Actions {
                                 Button(onClick = ::center) { Text("Use center") }
                                 Action("Cancel") { state.cancelEdit() }
@@ -162,27 +173,41 @@ internal fun BoxScope.SkylineControls(
                         }
                         panel == Panel.SHOW -> ShowControls(scene, state) { panel = Panel.HOME }
                         scene.tracking != TrackingStatus.TRACKING -> {
-                            Notice(requireNotNull(scene.tracking.guidance()))
-                            if (scene.placement != null) Action("Clear placement") { confirm = Confirm.CLEAR }
-                            else if (scene.mode == InteractionMode.RECOVERING) Action("Cancel") { state.cancelEdit() }
+                            Notice(scene.trackingHint ?: requireNotNull(scene.tracking.guidance()))
+                            if (scene.addingModel || (scene.mode == InteractionMode.RECOVERING && scene.modelCount == 0)) {
+                                Action("Cancel") { state.cancelEdit() }
+                            }
+                            if (scene.modelCount > 0) Action("Clear all") { confirm = Confirm.CLEAR }
                         }
                         scene.mode == InteractionMode.ADJUSTING -> PlacementControls(scene, state)
                         else -> {
                             val locked = scene.mode == InteractionMode.LOCKED
-                            Notice(if (locked) "Skyline locked • Tap in clean view to return" else "Choose a skyline location")
+                            Notice(if (locked) "${scene.model.title} selected • Tap in clean view to return"
+                                else "Choose a spot on the ground")
                             Actions {
                                 if (locked) {
                                     Button(onClick = { panel = Panel.CLEAN }) { Text("Clean view") }
-                                    Action("Display") { panel = Panel.SHOW }
-                                    Action("Roofline") { state.guides(roof = true) }
-                                    Action("Façade") { state.guides(spill = SpillSurface.FACADE) }
-                                    Action("Pavement") { state.guides(spill = SpillSurface.PAVEMENT) }
-                                    Action("Realign") { state.align() }
-                                    Action("Unlock") { state.update { beginAdjusting() } }
-                                    Action("Clear") { confirm = Confirm.CLEAR }
-                                } else Button(onClick = { state.update { beginAiming() } }) { Text("Aim") }
-                                Action("Preset") { panel = Panel.PRESET; fileAction() }
+                                    Action(if (scene.model == SkylineModel.SPHERE) "Display" else "Graphics") { panel = Panel.SHOW }
+                                    Action("Building in front") { state.guides(roof = true) }
+                                    if (scene.model == SkylineModel.SPHERE) {
+                                        Action("Façade") { state.guides(spill = SpillSurface.FACADE) }
+                                        Action("Pavement") { state.guides(spill = SpillSurface.PAVEMENT) }
+                                    }
+                                    if (scene.modelCount == 1) Action("Realign") { state.align() }
+                                    Action("Unlock") { state.update { if (selectedModel == scene.model) beginAdjusting() } }
+                                    if (scene.modelCount > 1) {
+                                        Action("Remove ${scene.model.title}") { confirm = Confirm.REMOVE }
+                                    }
+                                    Action("Clear all") { confirm = Confirm.CLEAR }
+                                } else {
+                                    Button(onClick = { state.rescan() }) { Text("Scan the buildings") }
+                                    Action("Aim") { state.update { beginAiming() } }
+                                }
+                                if (scene.modelCount <= 1) Action("Preset") { panel = Panel.PRESET; fileAction() }
                                 Action("ARCore privacy", click = onPrivacy)
+                            }
+                            if (scene.modelCount > 1) {
+                                Text("Presets and realignment require a single model.", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -191,7 +216,8 @@ internal fun BoxScope.SkylineControls(
         }
     }
     confirm?.let { choice ->
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(choice.action + "?") },
+        val action = if (choice == Confirm.REMOVE) "Remove ${scene.model.title}" else choice.action
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("$action?") },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = null
@@ -199,9 +225,36 @@ internal fun BoxScope.SkylineControls(
                         Confirm.REPLACE -> save()
                         Confirm.DELETE -> fileAction("Deleted.") { store.delete() }
                         Confirm.CLEAR -> state.resetWorld()
+                        Confirm.REMOVE -> state.removeSelectedModel(scene.model)
                     }
                 }) { Text("Confirm") }
             }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun ModelPicker(scene: AndroidExperienceSnapshot, state: AndroidNightSphereState) {
+    if (scene.mode == InteractionMode.ADJUSTING) {
+        Text("Adjust ${scene.model.title}", style = MaterialTheme.typography.titleSmall)
+    } else {
+        Actions {
+            for (model in SkylineModel.entries) {
+                val label = when {
+                    model in scene.failedModels && scene.placementFor(model) != null -> "Retry ${model.title}"
+                    scene.modelCount == 0 || model == scene.model -> model.title
+                    scene.placementFor(model) == null -> "Add ${model.title}"
+                    else -> "Select ${model.title}"
+                }
+                FilterChip(selected = model == scene.model, onClick = { state.selectModel(model) },
+                    label = { Text(label) })
+            }
+        }
+    }
+    if (scene.model == SkylineModel.UNIT01 || scene.placementFor(SkylineModel.UNIT01) != null) {
+        Text("3D model by lefort on Sketchfab, CC BY 4.0", style = MaterialTheme.typography.labelSmall)
+    }
+    for (model in scene.failedModels) {
+        Notice("Couldn’t load ${model.title}.")
     }
 }
 
@@ -214,40 +267,56 @@ private fun BoxScope.ScanControls(
     onPreset: () -> Unit,
 ) {
     val phase = scene.scanPhase ?: return
-    if (phase == ScanPhase.REVEALING) {
+    val report = scene.scanReport
+    val choosing = phase == BlueprintPhase.CHOOSING || phase == BlueprintPhase.WEAK
+    if (phase == BlueprintPhase.REVEALING) {
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onShowControls() } })
     }
-    if (phase == ScanPhase.CHOOSING) {
-        Box(Modifier.fillMaxSize().pointerInput(state, surface) {
+    if (choosing) {
+        Box(Modifier.fillMaxSize().pointerInput(state, surface, scene.alignmentRevision) {
             detectTapGestures { point ->
                 val view = surface.currentViewport()
                 if (size.width == view.width && size.height == view.height) {
-                    state.aimAt(point.x / size.width, point.y / size.height, view, System.nanoTime())
+                    state.aimAt(point.x / size.width, point.y / size.height, view, System.nanoTime(), scene.alignmentRevision)
                 }
             }
         })
     }
+    val ink = Color(0xff0a121f)
     Surface(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(12.dp),
-        shape = MaterialTheme.shapes.extraLarge, color = Color.Black.copy(alpha = .55f)) {
-        Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            when (phase) {
-                ScanPhase.MAPPING -> {
-                    Text("Mapping skyline    " + scene.scanPercent + "%")
-                    LinearProgressIndicator(progress = { scene.scanPercent / 100f },
-                        modifier = Modifier.padding(top = 8.dp).width(185.dp), color = Color.White)
-                }
-                ScanPhase.WEAK -> Text("Frame more lit roof edges and hold steady, or place manually.")
-                ScanPhase.REVEALING -> Text("✓  Position locked · Tap for controls", color = Color(0xff70ffdc))
-                else -> Text(if (scene.tapFailed) "Tap a numbered circle or sphere" else "Tap a location")
-            }
+        shape = MaterialTheme.shapes.extraLarge, color = ink.copy(alpha = .72f)) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Notice(if (choosing && scene.tapFailed) "That’s above the horizon. Tap lower, on the ground." else report.status)
+            if (report.readout.isNotEmpty()) Text(report.readout, color = Amber)
         }
     }
-    if (phase != ScanPhase.REVEALING) {
-        Surface(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(10.dp),
-            color = Color.Black.copy(alpha = .68f), shape = MaterialTheme.shapes.extraLarge) {
+    if (phase == BlueprintPhase.REVEALING) return
+    Surface(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(10.dp).widthIn(max = 420.dp),
+        color = ink.copy(alpha = .82f), shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModelPicker(scene, state)
+            if (choosing) {
+                Button(onClick = {
+                    if (report.offersSpot) state.takeOffer(System.nanoTime() / 1e9, scene.alignmentRevision)
+                    else state.aimAt(.5f, .5f, surface.currentViewport(), System.nanoTime(), scene.alignmentRevision)
+                }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(Amber, ink)) {
+                    Text(if (report.offersSpot) "Place here" else "Place at center")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Your floor · ${report.floor}")
+                        Text(report.basis, style = MaterialTheme.typography.bodySmall)
+                    }
+                    for ((sign, step, label) in listOf(Triple("−", -1, "One floor lower"), Triple("+", 1, "One floor higher"))) {
+                        TextButton(onClick = { state.correctFloor(report.floor + step) },
+                            modifier = Modifier.semantics { contentDescription = label }) { Text(sign) }
+                    }
+                }
+            }
             Actions {
-                Action("Rescan") { state.rescan() }
-                Action("Aim manually") { state.update { beginAiming() } }
+                if (choosing) Action("Rescan") { state.rescan() }
+                Action("Skip scan") { state.skipScan() }
                 Action("Preset", click = onPreset)
             }
         }
@@ -286,26 +355,62 @@ private fun Control(label: String, value: Double, range: ClosedFloatingPointRang
 private fun PlacementControls(scene: AndroidExperienceSnapshot, state: AndroidNightSphereState) {
     val p = scene.placement!!.parameters
     var overlap by remember { mutableStateOf(false) }
-    fun adjust(distance: Double = p.distanceMeters, diameter: Double = p.diameterMeters,
-               elevation: Double = p.elevationOffsetMeters) {
+    fun adjust(distance: Double = p.distanceMeters, diameter: Double = p.diameterMeters) {
         overlap = !state.update {
-            PlacementParameters.create(distance, diameter, elevation)?.let { placement?.adjusted(it) }
+            if (selectedModel != scene.model) return@update false
+            PlacementParameters.onGround(distance, diameter)?.let { placement?.adjusted(it) }
                 ?.let(::updatePlacement) == true
         }
     }
     Actions {
-        Button(onClick = { state.update { lock() } }) { Text("Lock") }
+        Button(onClick = { state.update { if (selectedModel == scene.model) lock() } }) { Text("Lock") }
         Action("Cancel") { state.cancelEdit() }
     }
-    if (overlap) Notice("Try a greater distance or a smaller diameter.")
-    Control("Diameter", p.diameterMeters, 5f..500f) { adjust(diameter = it) }
+    val size = if (scene.model == SkylineModel.SPHERE) "Diameter" else "Height"
+    if (overlap) Notice("Try a greater distance or a smaller ${size.lowercase()}.")
+    Control(size, p.diameterMeters, 5f..500f) { adjust(diameter = it) }
     Control("Distance", p.distanceMeters, 25f..2000f) { adjust(distance = it) }
-    Control("Elevation", p.elevationOffsetMeters, -250f..250f) { adjust(elevation = it) }
+}
+
+@Composable
+private fun AnimationPicker(current: NightSphereStyle, onSelect: (NightSphereStyle) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) {
+            Text(current.menuLabel)
+            Spacer(Modifier.width(8.dp))
+            Text("▾", Modifier.clearAndSetSemantics {})
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            NightSphereStyle.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.menuLabel) },
+                    trailingIcon = {
+                        if (current == option) Text("✓", Modifier.clearAndSetSemantics {})
+                    },
+                    modifier = Modifier.semantics { selected = current == option },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun ShowControls(scene: AndroidExperienceSnapshot, state: AndroidNightSphereState, done: () -> Unit) {
     val options = scene.settings
+    val graphics by state.graphics.collectAsState()
+    Text("Graphics")
+    Actions {
+        for (preset in GraphicsQuality.entries) {
+            Action(if (graphics == preset) "✓ ${preset.label}" else preset.label) {
+                state.graphics.value = preset
+            }
+        }
+    }
     fun settings(bloom: Double = options.bloomStrength, spill: Double = options.spillStrength,
                  reduce: Boolean = options.reducedMotion) {
         state.update {
@@ -316,26 +421,80 @@ private fun ShowControls(scene: AndroidExperienceSnapshot, state: AndroidNightSp
     }
     Actions {
         Action("Done", click = done)
-        Action("Blue character", scene.style != NightSphereStyle.BLUE_CHARACTER) {
-            state.update { if (mode == InteractionMode.LOCKED) style = NightSphereStyle.BLUE_CHARACTER }
-        }
-        Action("Light show", scene.style != NightSphereStyle.LIGHT_SHOW) {
-            state.update { if (mode == InteractionMode.LOCKED) style = NightSphereStyle.LIGHT_SHOW }
+        if (scene.model == SkylineModel.SPHERE) AnimationPicker(scene.style) { selection ->
+            state.update { if (mode == InteractionMode.LOCKED) style = selection }
         }
     }
-    Notice(if (scene.style == NightSphereStyle.BLUE_CHARACTER) "Blue character" else "60-second light show")
-    Actions {
-        Action(if (scene.paused) "Resume" else "Pause") { state.setPaused(!scene.paused) }
-        Action("Restart") { state.restart() }
+    if (scene.model == SkylineModel.SPHERE) {
+        Actions {
+            Action(if (scene.paused) "Resume" else "Pause") { state.setPaused(!scene.paused) }
+            Action("Restart") { state.restart() }
+        }
+        LightingControls(scene) { finish, glass -> state.update { setMaterials(finish, glass) } }
+        Control("Spill", options.spillStrength * 100, 0f..100f, "%") { settings(spill = it / 100) }
+        Control("Bloom", options.bloomStrength * 100, 0f..100f, "%") { settings(bloom = it / 100) }
     }
     Actions {
         Text(if (scene.systemReducedMotion) "Reduced motion (system)" else "Reduced motion")
         Switch(options.reducedMotion || scene.systemReducedMotion, { settings(reduce = it) },
             Modifier.semantics { contentDescription = "Reduced motion" }, enabled = !scene.systemReducedMotion)
     }
-    Control("Bloom", options.bloomStrength * 100, 0f..100f, "%") { settings(bloom = it / 100) }
-    Control("Spill", options.spillStrength * 100, 0f..100f, "%") { settings(spill = it / 100) }
-    Text("Mark a façade or pavement to receive spill.")
+    if (!scene.depthSupported) Text("Image-only occlusion")
+    Actions {
+        Text("Automatic occlusion")
+        Switch(scene.automaticOcclusion, state::setAutomaticOcclusion,
+            Modifier.semantics { contentDescription = "Automatic occlusion" })
+    }
+    if (scene.automaticOcclusion) {
+        var calibrating by remember { mutableStateOf(false) }
+        Actions {
+            Action(if (calibrating) "Close calibration" else "Window bar") { calibrating = !calibrating }
+            if (scene.bar != null) Action("Clear bar") { state.clearBar() }
+        }
+        if (calibrating) {
+            var range by remember { mutableDoubleStateOf(120.0) }
+            var width by remember { mutableDoubleStateOf(5.0) }
+            Control("Range", range, 20f..500f, "cm") { range = it }
+            Control("Bar width", width, 1f..40f, "cm") { width = it }
+            Text("Aim the center at an upright bar. The strip spans the view vertically.")
+            Action("Mark at center") { state.markBar(width, range, System.nanoTime()) }
+        }
+    }
+    Text("Occlusion diagnostics")
+    val debug by state.diagnostics.mode.collectAsState()
+    Actions {
+        for (view in OcclusionDiagnostics.View.entries) {
+            Action(if (debug == view) "✓ $view" else view.name) { state.diagnostics.mode.value = view }
+        }
+    }
+}
+
+@Composable
+private fun LightingControls(scene: AndroidExperienceSnapshot, onChange: (PavementFinish, Boolean) -> Unit) {
+    Text("Pavement finish", style = MaterialTheme.typography.titleSmall)
+    Actions {
+        for (finish in PavementFinish.entries) {
+            val label = when (finish) {
+                PavementFinish.DRY -> "Dry"
+                PavementFinish.DAMP -> "Damp"
+                PavementFinish.WET -> "Wet"
+            }
+            FilterChip(selected = finish == scene.pavementFinish, label = { Text(label) },
+                onClick = { onChange(finish, scene.glassWalls) })
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Glass walls", Modifier.weight(1f))
+        Switch(scene.glassWalls, { onChange(scene.pavementFinish, it) },
+            Modifier.semantics { contentDescription = "Glass walls" })
+    }
+    Text(when {
+        scene.facade != null || scene.pavement != null ->
+            "At night, a mark limits lighting and reflections to that patch of wall or ground. Remove it to restore automatic coverage."
+        scene.hasSurveyedWalls ->
+            "At night the show lights the ground and scanned walls. Mark a façade or pavement to limit the area."
+        else -> "At night the show lights the ground. Scan buildings or mark a façade for glass reflections."
+    }, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -345,11 +504,11 @@ private fun Editor(scene: AndroidExperienceSnapshot, state: AndroidNightSphereSt
     val index = scene.selected
     val full = index < 0 && line.count == Roofline.MAX_POINTS
     Notice(when {
-        target == SpillSurface.FACADE -> "Tap the center of the façade"
-        target == SpillSurface.PAVEMENT -> "Tap the center of the pavement"
+        target == SpillSurface.FACADE -> "Tap a façade to limit wall lighting to one area"
+        target == SpillSurface.PAVEMENT -> "Tap the pavement to limit ground lighting to one area"
         index >= 0 -> "Tap to move corner ${index + 1} of ${line.count}"
-        full -> "Roofline full • Select a corner to edit"
-        else -> "Trace roof left to right • ${line.count} corners"
+        full -> "Outline full • Select a corner to edit"
+        else -> "Trace the building in front, left to right • ${line.count} corners"
     })
     Actions {
         Action("Done") { state.guides() }
@@ -366,11 +525,11 @@ private fun Editor(scene: AndroidExperienceSnapshot, state: AndroidNightSphereSt
                 select(-1)
             }
             Action("Undo", scene.canUndoRoofline) { state.update { undoRoofline() }; select(-1) }
-            Action("Clear roof", line.count > 0) { state.update { setRoofline(roofline.cleared()) }; select(-1) }
+            Action("Clear outline", line.count > 0) { state.update { setRoofline(roofline.cleared()) }; select(-1) }
         }
         // Commit once per drag so Undo restores the previous range in a single step.
         var range by remember(line) { mutableStateOf(line.depthMeters) }
-        Control("Roof distance", range, 5f..2000f, finish = {
+        Control("Building distance", range, 5f..2000f, finish = {
             state.update { roofline.adjusted(range)?.let(::setRoofline) }
         }) { range = it }
     } else {

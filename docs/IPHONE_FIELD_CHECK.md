@@ -4,10 +4,22 @@ Keep recordings, measurements and Instruments traces local, outside Git. Record 
 
 ## Live scan on both phones
 
-- Test portrait and landscape with three different views. Check that the pulse travels from the lower scene to the visible skyline and the traces coincide with camera edges. Reframe and rescan to verify that suggestions follow real features.
-- Try each number and its wireframe on separate runs. Watch the base as the turquoise shell grows. Check the revealed sphere against the same landmark through a pan, return, small step and brief interruption. Verify clean view, adjustment, reset and preset realignment.
-- Try blank sky, glass reflections, lens cover, rotation and a pause mid-scan. Check that old sites cannot be selected after a rescan or loss of tracking. Confirm manual placement is available again with tracking. Repeat with reduced motion.
-- Measure frame times during image sampling, the white pulse, selection and reveal. Check for delayed taps and track thermal behavior separately from the locked scene.
+- Scan three different views in portrait and landscape. Check that every outline sits on a real building and stays on it through a slow pan, a step and a turn away and back.
+- Compare the numbers with a map: distance and length of the nearest building, height of a tower. Set **Your floor** and compare again.
+- Check that the circle lies on open lawn, with no tree, post, path or furniture inside, and that the readout matches the lines. Repeat in sun, shade, dusk and in a street without grass, where nothing may be offered.
+- Turn away from the offered lawn and follow the hint back to it.
+- Tap the dome, other ground and the sky. Check the sphere against the same landmark through a pan, a return and a brief interruption.
+- Try a blank wall, darkness, a phone held still, glass reflections and a covered lens. The scan must claim nothing and offer placing by hand.
+- Rotate the phone and lose tracking during the scan. It should carry on after a rotation and restart after tracking returns. Repeat with Reduce Motion.
+- Measure frame times and heat during the first ten seconds, when images are read.
+
+## Nearby occlusion on both phones
+
+For synchronized iPhone recordings, baseline selection and offline analysis, see [iPhone occlusion diagnostics](IOS_OCCLUSION_DIAGNOSTICS.md).
+
+For the iPhone, start with an unobstructed view of the skyline. Pan both ways past a solid upright and a curtain, stopping midway for two seconds. Check for blue slivers on the upright, flickering gaps in the folds and persistent cutouts after the view clears. Spread two fingers in front of the sphere, hold still for two seconds, then move the hand close enough to cover the camera briefly. Check the gaps between fingers and the first clear frame after withdrawal. Repeat with a bright sky and a dark skyline. Log exposure changes and tracking interruptions separately.
+
+Lock the sphere at 600 m. With **Automatic occlusion** on, sweep an open hand across the display at arm’s length, then pan across a window frame. Check portrait and landscape, with and without a roof trace. Watch the finger gaps, plinth, halo and spill. The camera should remain visible over detected foreground surfaces and the sphere should reappear as they clear. Record any delay, gaps or false masking of the glass. Switch automatic occlusion off and verify the manual roof still works. Repeat after pausing and resuming. Record the device's depth support separately from people detection.
 
 ## Tracking through glass
 

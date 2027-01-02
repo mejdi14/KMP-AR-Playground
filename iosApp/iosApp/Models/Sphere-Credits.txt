@@ -1,0 +1,11 @@
+Night Sphere comparison geometry
+
+Sphere by mputto
+https://sketchfab.com/3d-models/sphere-d55593adb33349658ca5e2db0a735ff1
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Mobile adaptation for Night Sphere: extracted the outer hull, fitted it to
+the placement dimensions, split the rim and applied the app’s display
+and facade materials.
+This credit applies only to MputtoSphere.bin, when included.

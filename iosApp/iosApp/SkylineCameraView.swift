@@ -15,6 +15,7 @@ struct SkylineCameraView: View {
             SkylinePlacementView(
                 placement: renderer.placement,
                 controlsAvailable: scenePhase == .active && renderer.issue == nil,
+                lab: renderer.lab,
                 trackingGuidance: renderer.notice.reason.guidance,
                 recalibrate: recalibrate,
                 placeAtCenter: { renderer.placeAtCenter() }
@@ -22,15 +23,18 @@ struct SkylineCameraView: View {
                 CameraSurface(renderer: renderer)
                     .overlay { if renderer.notice.coverCamera { Color.black } }
             }
-            if let diagnostics = renderer.diagnostics {
-                Text(diagnostics)
-                    .font(.caption.monospacedDigit())
-                    .multilineTextAlignment(.center)
-                    .padding(6)
-                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("camera.trackingDiagnostics")
+            VStack {
+                OcclusionBar(lab: renderer.lab, placement: renderer.placement)
+                if let diagnostics = renderer.diagnostics {
+                    Text(diagnostics)
+                        .font(.caption.monospacedDigit())
+                        .multilineTextAlignment(.center)
+                        .padding(6)
+                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("camera.trackingDiagnostics")
+                }
+                Spacer()
             }
             if scenePhase != .active {
                 Color.clear.background(.black)

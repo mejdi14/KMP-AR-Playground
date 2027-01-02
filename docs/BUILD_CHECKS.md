@@ -64,9 +64,9 @@ The camera pass expects [ARKit full-range YCbCr](https://developer.apple.com/doc
 
 ## Scan replay
 
-Run the README Gradle tests and iOS simulator build, then run the Metal replay followed by the Android Python replay. Both use a synthetic textured skyline. The iOS test samples a two-plane camera buffer. The Android tests cover rotation and row padding separately and export the shared scan uniforms. Each GPU test checks three illuminated rims. The Android replay compares four scan frames against the Metal files when available, with a threshold of one mean absolute RGB code per frame.
+`SiteSurveyTest` and `BlueprintScanTest` run the detector on a ray-traced street with a tower, a low building, two lawns with a road between and a window bar in front. They check sizes, that nothing else is claimed, that pieces of different things do not make a building, that the spot stays on the near lawn and off a bench, a road and grass under branches, the order of the scan, fixed outlines, taps, a weak scan, the floor correction and Reduce Motion.
 
-The four 1920 × 1080 BGRA files under `build/skyline-replay/` have the prefix `optical.scan-` and suffixes `wave`, `sites`, `grow` and `reveal`. In the local simulator and SwiftShader run the largest mean error was 0.193 codes across both Android tiers. This checks rendering consistency with synthetic geometry. Camera timing, image quality and registration on hardware still need field checks.
+`OpticalChecks.swift` and `androidApp/Tests/replay.py` draw [the same lines and panels](../fixtures/blueprint-drawing.json) through the production shaders and check dimming, lines, labels, an object in front and both reveals. The Android replay compares its frames with `optical.scan-blueprint`, `optical.scan-grow` and `optical.scan-fade` under `build/skyline-replay/` when the Metal check has written them, with a limit of one mean absolute RGB code.
 
 ## iOS world-lock and visual replay
 
@@ -91,9 +91,9 @@ The check runs the Swift tap conversion, the shared placement flow including the
 
 The same command saves `first-frame.above.bgra`, `first-frame.below.bgra` and `first-frame.blackout.bgra` beside the initial frame. Inspect the continuous curved gradient, top edge of the projecting lip and closed underside. The check samples the blue crown, cyan edge and recessed facade, verifies opaque blackout coverage and tests uniform half-opacity during recovery from three elevations.
 
-On the iOS 26.5 simulator with Metal validation enabled, the ten-pose replay measured a maximum center error of 0.002 px and maximum unfiltered silhouette error of 0.565 px (both rounded up). The return matched the initial frame byte for byte. The optical check reduced the number of clipped blue samples from 1,226 to zero and retained 67 green levels across the upper gradient. The high and balanced tiers now soften the inner edge of the spherical silhouette using the viewing ray's distance to the center. Across row 346, columns 960–982 with bloom disabled, the largest adjacent blue-channel step fell from 200 to 32 on the 0–255 scale. This is a deterministic rendering check. Live registration and frame pacing are separate device tests.
+On the iOS 26.5 simulator with Metal validation enabled, the ten-pose replay measured a maximum center error of 0.002 px and maximum unfiltered silhouette error of 0.517 px (both rounded up). The return matched the initial frame byte for byte. The optical check reduced the number of clipped blue samples from 1,226 to zero and retained 67 green levels across the upper gradient. The high and balanced tiers now soften the inner edge of the spherical silhouette using the viewing ray's distance to the center. Across row 346, columns 960–982 with bloom disabled, the largest adjacent blue-channel step fell from 200 to 32 on the 0–255 scale. This is a deterministic rendering check. Live registration and frame pacing are separate device tests.
 
-The shell uses local +Z toward the placement origin on the horizontal plane, +Y up and +X toward the original viewer's right. Its construction-time cut defaults to −0.46 radii and accepts −0.8 through −0.25. The base extends 0.095 radii below the cut. In `SpherePass.encode`, `SphereDisplay.emission` controls the light independently of tracking visibility. The default unfiltered draw uses one indexed mesh. Partial tracking fades add a depth-only draw so overlapping surfaces blend once.
+The shell uses local +Z toward the placement origin on the horizontal plane, +Y up and +X toward the original viewer's right. The shared SphereProfile sets the shell cut at −0.36 radii. The plinth extends another 0.0586 radii to give the entire building a height of 366/516 of its diameter. In `SpherePass.encode`, `SphereDisplay.emission` controls the light independently of tracking visibility. The default unfiltered draw uses one indexed mesh. Partial tracking fades add a depth-only draw so overlapping surfaces blend once.
 
 ## Blue character checks
 
@@ -116,7 +116,7 @@ For example, view the opening with `ffplay -f rawvideo -pixel_format bgra -video
 
 Open the previews in `SkylinePlacementPreview.swift` for interactive synthetic aim, landscape adjustment and large-text locked views. The previews run the same SwiftUI controls and shared placement state as the camera screen.
 
-On iPhone, choose **Manual**, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and starts a fresh scan when tracking is ready.
+On iPhone, choose **Skip Scan**, wait for the reticle, then tap a landmark or choose **Place at Center**. Adjust diameter, distance and elevation and choose **Lock**. Verify that tapping a different landmark while locked leaves the placement fixed. Choose **Unlock** to edit it again and **Cancel** to restore the previous lock. In **Clean View**, use **Show Controls** at the bottom right to return. Confirming **Reset** clears the placement and starts a fresh scan when tracking is ready.
 
 Run the flow in portrait and landscape with VoiceOver, larger accessibility text and Reduce Motion. At large text sizes, scroll the adjustments while the Lock and Cancel buttons stay available. The placement controls use the `placement.` accessibility identifier prefix.
 
@@ -141,16 +141,39 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,ScanCamera,CameraPass,SpherePass,SpillLighting,RoofMask,OpticalPass}.swift \
+  iosApp/iosApp/{CameraSnapshot,ScanCamera,ScanRecorder,BlueprintPass,CameraPass,SpherePass,SpillLighting,OcclusionTrace,ForegroundFilter,WallFilter,RoofMask,OpticalPass,FigurePass,FigureRig}.swift \
   iosApp/Tests/OpticalChecks.swift -o build/ios-baseline/optical-checks &&
 xcrun simctl spawn booted "$PWD/build/ios-baseline/optical-checks" "$PWD/iosApp/iosApp" "$PWD/build/ios-baseline/t11"
 ```
 
 This checks all four tiers, the gradient, clipping, bright camera lights, blackout, half recovery, quarter-pixel pans, a large pan and an exact return. The optional final path prefixes the `.off`, `.high`, `.balanced`, `.zero`, `.dark` and `.pan` BGRA8 files. Inspect them using the FFmpeg command above. Verify the glow width, edge stability and lens match on a real night scene separately.
 
+`checkLayers` in the same file covers the automatic people and wall mask on synthetic pictures. It checks false near depth, exposure changes, wall parallax, walls proven before the sphere appears, turning back without a strip left over the city, plain sky against plain plaster, a straight frame edge from lumpy depth, a partly detected hand, fingers LiDAR is unsure about against garden and blue sky, and release after a held hand leaves. It needs only Metal, so it also runs as a native Mac program with stand-ins for the shared Kotlin types. Compile that with `-Onone -enforce-exclusivity=checked` and run it with `MTL_DEBUG_LAYER=1`. A pass does not establish how the mask behaves with live ARKit data on a phone.
+
 ## Local illumination
 
-Lock the sphere and open **Lighting**. Choose **Façade** or **Pavement**. Tap the surface or aim the reticle and use **Mark at Center**. A second tap moves only the selected area. Scroll to adjust width and height in degrees and estimated distance in meters. Keep the outline inside the surface, clear either area independently, or choose **Done** to hide the outline. Spill and bloom are independent percentage controls. Both areas start empty to protect the skyline. Reset clears them and retains strengths. Use the high, balanced or compact optical tier to see these effects.
+### Automatic nighttime lighting
+
+After building the shared framework and running the Android unit tests, use an arm64 simulator and the Android SDK's SwiftShader installation.
+
+```sh
+SIMCTL_CHILD_MTL_DEBUG_LAYER=1 iosApp/Tests/replay.sh --street
+python3 -B androidApp/Tests/street.py
+python3 -B tools/night_spill_study.py
+```
+
+In the matched scene, a sphere 500 m away has an 80 m radius. The uniform camera image starts at code 24, spill is 25% and bloom is zero. The measured blue channel at the same two viewing rays was identical on Metal and both SwiftShader color formats.
+
+| Sample in the 1920 × 1080 reference | Metal | GLES RGBA16F | GLES RGBA8 |
+| --- | ---: | ---: | ---: |
+| Ground at (960, 640) | 48 | 48 | 48 |
+| Façade at (1230, 500) | 33 | 33 | 33 |
+
+These are synthetic checks. On a phone, scan a wall with visible edges, place the sphere off to one side and set Bloom to zero. Compare Spill at 0% and 25% during the blue and amber cues. Pan, take a small sideways step, then return. Check for light leaking onto the sky, people, self-lit signs and buildings behind blockers. Repeat in daylight and after restoring a daylight preset at night. Check heat and frame time with multiple visible walls. The Android dusk thresholds (0.18–0.46 ARCore pixel intensity) and iOS scene-brightness response need field calibration.
+
+### Manual adjustments
+
+With the sphere locked, open **Lighting** on iPhone or choose **Façade** or **Pavement** directly on Android. Tap the surface or aim the reticle and use the center control. A second tap moves only the selected area. Scroll to adjust width and height in degrees and estimated distance in meters. Keep the outline inside the surface. Marking one surface replaces automatic lighting for that category. Clear the mark to restore automatic lighting. Choose **Done** to hide the outline. Spill and bloom are independent percentage controls. Reset clears the areas and retains strengths.
 
 Each area uses a tangent plane normal to its original selection ray, with up derived from gravity. Its initial range matches the sphere's placement distance. Changing range keeps the original angular size while changing parallax. The GPU projects both axes and center, then inverts their X/Y/W matrix to locate each camera pixel in the patch. It rejects negative depth, feathers the edges, favors the side nearest the sphere, and takes the stronger response where areas overlap. Camera brightness and color approximate reflectance. Deep shadows and bright signs are protected. This is a manual approximation. It cannot recognize sky inside a misplaced region or reconstruct a sloping street.
 
@@ -217,7 +240,7 @@ xcrun --sdk iphonesimulator swiftc -Onone -target arm64-apple-ios18.2-simulator 
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -F sharedLogic/build/bin/iosSimulatorArm64/debugFramework \
   -framework SharedLogic -framework UIKit -Xlinker -dead_strip \
-  iosApp/iosApp/{CameraSnapshot,ScanCamera,CameraPass,LandmarkRegistration,RoofMask,SkylinePlacement,SkylinePresetStore,SpherePass,SpillLighting}.swift \
+  iosApp/iosApp/{CameraSnapshot,ScanCamera,ScanRecorder,BlueprintPass,CameraPass,LandmarkRegistration,OcclusionTrace,ForegroundFilter,WallFilter,RoofMask,SkylinePlacement,SkylinePresetStore,SpherePass,SpillLighting}.swift \
   iosApp/Tests/PresetChecks.swift -o build/ios-baseline/preset-checks
 xcrun simctl spawn booted "$PWD/build/ios-baseline/preset-checks"
 ```
@@ -226,15 +249,15 @@ The simulator suite uses synthetic taps and an isolated temporary directory. It 
 
 ## Minute show and playback
 
-Lock a placement. Open the **Blue Character** selector and choose **Light Show · 1 min**. Switching modes, restoring a preset or choosing **Restart** starts playback at the wake. **Pause** holds the display and its lighting while the camera continues tracking. **Resume** uses the first fresh camera timestamp. A manual pause survives an app interruption. The preset stores the style and the app’s **Reduce Motion** choice. iPhone Reduce Motion always takes precedence. It restricts gaze, removes roll and spin, and uses static forms with color fades. The default **Blue Character** loops its gaze continuously after waking once.
+Lock a placement. Open the **Blue Character** selector and choose **Light Show · 1 min**. Switching modes, restoring a preset or choosing **Restart** starts playback at the wake. **Pause** holds the display and its lighting while the camera continues tracking. **Resume** rebases on the next tracked display tick. A manual pause survives an app interruption. The preset stores the style and the app’s **Reduce Motion** choice. iPhone Reduce Motion always takes precedence. It restricts gaze, removes roll and spin, and uses static forms with color fades. The default **Blue Character** loops its gaze continuously after waking once.
 
 Run the shared, world-lock and optical checks above. The world-lock suite compares alpha coverage with the dark shell, checks the rear meridian during the spin, and exercises playback and motion preferences. The optical suite writes additional 1920 × 1080 frames with names like `t11.show-29.5.bgra`. Compare the visor at 11, 19 and 25 seconds, the transition at 26.75, 28 and 29.5, the droplets at 31, 35, 39, 43 and 50, and the return at 54, 56.5, 59, 59.99, 60 and 60.7. The synthetic façade and pavement should change color in step. The blackout remains opaque, and 60.7 repeats the 0.7-second frame.
 
-Both native renderers can sample the same `CharacterAnimation(seed = 14)` once per camera timestamp in seconds. Set `style` and `reducedMotion` on change. Each sample exposes the eye pose and opacity, visor/streak/form weights, monochrome weight, spin radians, drift seconds and linear RGB cue. Use the same RGB and emission for spill. The original procedural material uses three rotating distributions of spherical caps, with 42, 36 and 18 static seeds in one 1,536-byte Metal buffer. No movie frames, image textures or external assets are required. Check thermal load and frame pacing on hardware, especially with a large on-screen sphere during the overlapping forms.
+Both native renderers can sample the same `CharacterAnimation(seed = 14)` on the monotonic display timeline in seconds. Set `style` and `reducedMotion` on change. Each sample exposes the eye pose and opacity, visor/streak/form weights, monochrome weight, spin radians, drift seconds and linear RGB cue. Use the same RGB and emission for spill. The original procedural material uses three rotating distributions of spherical caps, with 42, 36 and 18 static seeds in one 1,536-byte Metal buffer. No movie frames, image textures or external assets are required. Check thermal load and frame pacing on hardware, especially with a large on-screen sphere during the overlapping forms.
 
 ## iPhone qualification
 
-The iOS renderer requests 60 fps. Two consecutive one-second windows below 90% of the requested submissions, above two busy-queue skips or above 15 ms mean GPU work reduce the HDR building and blur cost. Another two overloaded windows request 30 fps. A fair thermal state selects compact rendering. Serious or critical heat or a camera format below 60 fps goes straight to 30. Ten healthy nominal windows restore one step at a time. Resuming clears old timing samples. Explicit `-SkylineOptics` overrides keep their quality while pacing still adapts. Camera, tap, roof and final composition remain at drawable resolution.
+The iOS renderer requests 60 fps. Two consecutive one-second windows below 90% of the requested submissions, above two busy-queue skips or above 15 ms mean GPU work reduce the HDR building and blur cost. Another two overloaded windows request 30 fps. A fair thermal state selects compact rendering. Serious or critical heat goes straight to 30. A 30 Hz camera can still support 60 Hz sphere animation while its pose and image stay current. Ten healthy nominal windows restore one step at a time. Resuming clears old timing samples. Explicit `-SkylineOptics` overrides keep their quality while pacing still adapts. Camera, tap, roof and final composition remain at drawable resolution.
 
 Run from the root after the simulator build. Keep Metal validation off for profiling.
 
@@ -248,7 +271,7 @@ SIMCTL_CHILD_SKYLINE_PROFILE=1 iosApp/Tests/replay.sh
 
 **Observed locally.** Unsigned Debug simulator and iOS builds passed. The iOS 26.5 simulator ran the production shaders with Metal validation including full and compact roof boundaries, portrait resizing, a subpixel marker check and a return to high. Synthetic tests exercised interruption, recovery, timing pressure and thermal transitions. An optimized offscreen run measured 61 samples from 35–45 s after five warmups at 1920 × 1080 with a 350 m diameter at 500 m. Median / nearest-rank p95 elapsed time was 2.29 / 4.58 ms high and 0.91 / 0.99 ms compact. This includes shared animation, encoding and a synchronous GPU wait, excluding readback, ARKit and display. Simulator GPU timestamps and zero allocated-byte counters cannot establish phone performance.
 
-**Pending on iPhone 15 Pro.** A paired phone appeared in the inventory, with no local app provisioning profile or team override. No installation, live camera test or apartment measurement was performed. Follow [the field protocol](IPHONE_FIELD_CHECK.md) before treating frame rate, tracking or thermal behavior as verified.
+**Pending on iPhone 15 Pro.** The latest local device build signed successfully. The iPhone was left unchanged. Live camera tests and apartment measurements remain pending. Follow [the field protocol](IPHONE_FIELD_CHECK.md) before treating frame rate, tracking or thermal behavior as verified.
 
 ## Android camera startup
 
@@ -269,9 +292,10 @@ After the Android host tests above, run the following command on macOS with the 
 
 ```sh
 python3 -B androidApp/Tests/replay.py
+python3 -B androidApp/Tests/shutter.py
 ```
 
-The JVM test reads `fixtures/skyline-replay.json` and exports the production mesh, matrices and GLSL under `androidApp/build/skyline-replay`. The runner links both shader pairs, draws the building offscreen with depth and back-face culling and writes `lock.png`. On the 1920 × 1080 fixture the ten poses passed with peak center error 0.004 px and silhouette error 0.564 px. The iOS checks measured 0.002 px and 0.565 px respectively against the same targets. Both away and behind views were empty. The unanimated return matched the initial pixels exactly. The Android tests also exercise a shifted and rotated reference, stale taps, reset, interrupted tracking and portrait projection.
+The JVM test reads `fixtures/skyline-replay.json` and exports the production mesh, matrices and GLSL under `androidApp/build/skyline-replay`. The runner links both shader pairs, draws the building offscreen with depth and back-face culling and writes `lock.png`. On the 1920 × 1080 fixture the ten poses passed with peak center error 0.004 px and silhouette error 0.541 px. The iOS checks measured 0.002 px and 0.517 px respectively against the same targets. Both away and behind views were empty. The unanimated return matched the initial pixels exactly. The Android tests also exercise a shifted and rotated reference, stale taps, reset, interrupted tracking and portrait projection.
 
 Device checks remain pending. Verify camera crop and tap alignment in both orientations, including a 180° flip. Pan away and return, cover the lens, resume after backgrounding, clear the reference and repeat the motion and lighting route in the [field protocol](IPHONE_FIELD_CHECK.md#android-field-pass). The offscreen check links the external camera shader without sampling a live stream.
 
@@ -279,8 +303,8 @@ Device checks remain pending. Verify camera crop and tap alignment in both orien
 
 The same Android host test and `python3 -B androidApp/Tests/replay.py` commands above export and replay the animation samples from `OpticalChecks.swift`. The replay now also needs NumPy. Run `iosApp/Tests/replay.sh` first on a booted iOS simulator for the optional Metal pixel comparison. Both use a synthetic 1920 × 1080 camera, 1,200 px focal length, 500 m range, 160 m diameter, seed 14, bloom 0.35 and spill 0.65. Inspect `androidApp/build/skyline-replay/review.png` in row order.
 
-- The six rows show 0, 0.7, 1.55, 3.4 / 9.5, 11, 13.5, 19 / 25, 26.75, 28, 29.5 / 31, 35, 39, 43 / 50, 54, 56.5, 59 / 59.99, 60, 60.7 seconds and the opening behind a roof.
-- The high tier matched 21 available Metal samples with worst per-frame mean absolute error 0.083 RGB codes in the 420 × 380 shell crop. Small differences are consistent with filtering and precision. The blink and smile are extra Android samples. The replay checks blackout opacity, loop equality, independent bloom, cyan and amber spill, protected pixels and the roof mask. Host tests exercise pause, restart, tracking interruption and editing state.
+- The seven rows show 0, 0.7, 1.26, 1.55 / 3.4, 4.77, 9.5, 11 / 11.9, 13.5, 18.1, 19 / 25, 26.75, 28, 29.5 / 31, 35, 39, 43 / 50, 54, 56.5, 59 / 59.99, 60, 60.7 seconds and the opening behind a roof.
+- The high tier matched 25 available Metal samples with worst per-frame mean absolute error 0.075 RGB codes in the 420 × 380 shell crop. Small differences are consistent with filtering and precision. The blink and smile are extra Android samples. The replay checks blackout opacity, loop equality, independent bloom, cyan and amber spill, protected pixels and the roof mask. Host tests exercise pause, restart, tracking interruption and editing state.
 - At up to 1920 × 1080 pixels with renderable RGBA16F the renderer uses four bloom levels and lens softness. Larger drawables use two-thirds shell resolution and three levels. Devices without renderable half floats also use compact rendering and store square-root encoded radiance in RGBA8, with less precision and up to four times reference white. The camera, 4× multisampled roof, guide overlays and spill stay at display resolution. The camera texture supplies display-encoded RGB. Only the virtual display feeds bloom.
 
 SwiftShader runs the exported production GLSL with a synthetic camera texture. Live external texture conversion, memory pressure, device-specific shader and framebuffer behavior, EGL recreation during interruptions, motion smoothness and sustained frame rates remain pending on ARCore hardware.

@@ -28,6 +28,20 @@ class SkylinePresetTest {
     }
 
     @Test
+    fun allDisplaysRoundTripAndKeepOriginalPresetNames() {
+        val source = locked()
+        for (style in NightSphereStyle.entries) {
+            source.style = style
+            val text = SkylinePresetCodec.encode(source.capturePreset()!!)
+            if (style == NightSphereStyle.BLUE_CHARACTER) assertTrue("\"blue-character\"" in text)
+            if (style == NightSphereStyle.LIGHT_SHOW) assertTrue("\"light-show\"" in text)
+            val destination = aiming()
+            assertTrue(destination.restorePreset(assertNotNull(SkylinePresetCodec.decode(text)), tap))
+            assertEquals(style, destination.style)
+        }
+    }
+
+    @Test
     fun roundTripRealignsBeforePublishingAllSavedValues() {
         val source = locked()
         val secondTap = SpherePlacement(point(1.0, 0.0, 0.0)!!, point(1.0, 0.0, -500.0)!!, tap.parameters)

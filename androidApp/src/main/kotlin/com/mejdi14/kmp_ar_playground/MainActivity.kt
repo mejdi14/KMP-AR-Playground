@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 
@@ -21,15 +22,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val preferences = getPreferences(MODE_PRIVATE)
+        val savedModel = preferences.getString(MODEL_KEY, null)
         arHost = AndroidArHost(
             this,
-            AndroidNightSphereState(),
+            AndroidNightSphereState(SkylineModel.entries.firstOrNull { it.name == savedModel } ?: SkylineModel.SPHERE),
             launchRequested = savedInstanceState?.getBoolean(LAUNCH_REQUESTED) == true,
             installPending = savedInstanceState?.getBoolean(INSTALL_PENDING) == true,
         )
 
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            intent.getBooleanExtra("occlusionDiagnostics", false)) {
+            arHost.experience.diagnostics.apply {
+                mode.value = OcclusionDiagnostics.View.STATUS
+                localTrace = true
+            }
+        }
         setContent {
             val experience by arHost.experience.snapshot.collectAsState()
+            LaunchedEffect(experience.model) {
+                preferences.edit().putString(MODEL_KEY, experience.model.name).apply()
+            }
             AndroidNightSphereScreen(
                 phase = arHost.phase,
                 surface = arHost.surface,
@@ -73,6 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val MODEL_KEY = "skyline_model"
         const val LAUNCH_REQUESTED = "night_sphere_launch_requested"
         const val INSTALL_PENDING = "night_sphere_install_pending"
     }

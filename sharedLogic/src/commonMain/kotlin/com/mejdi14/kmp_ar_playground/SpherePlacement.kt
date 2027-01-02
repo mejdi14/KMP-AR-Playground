@@ -29,11 +29,17 @@ data class PlacementParameters private constructor(
     val diameterMeters: Double,
     val elevationOffsetMeters: Double,
 ) {
+    /** Stands on a floor the phone measured, not on ground at an estimated height. */
+    val nearby get() = distanceMeters < MIN_DISTANCE_METERS
+
     companion object {
         const val MIN_DISTANCE_METERS = 25.0
         const val MAX_DISTANCE_METERS = 2_000.0
         const val MIN_DIAMETER_METERS = 5.0
         const val MAX_DIAMETER_METERS = 500.0
+        /** Lower limits on a measured floor. The ones above are for estimated ground. */
+        const val NEARBY_MIN_DISTANCE_METERS = 0.3
+        const val NEARBY_MIN_DIAMETER_METERS = 0.1
         const val MIN_ELEVATION_OFFSET_METERS = -250.0
         const val MAX_ELEVATION_OFFSET_METERS = 250.0
         val DEFAULT = PlacementParameters(500.0, 160.0, 0.0)
@@ -43,12 +49,17 @@ data class PlacementParameters private constructor(
             diameterMeters: Double,
             elevationOffsetMeters: Double,
         ): PlacementParameters? {
-            if (distanceMeters !in MIN_DISTANCE_METERS..MAX_DISTANCE_METERS ||
-                diameterMeters !in MIN_DIAMETER_METERS..MAX_DIAMETER_METERS ||
+            if (distanceMeters !in NEARBY_MIN_DISTANCE_METERS..MAX_DISTANCE_METERS ||
+                diameterMeters !in NEARBY_MIN_DIAMETER_METERS..MAX_DIAMETER_METERS ||
                 elevationOffsetMeters !in MIN_ELEVATION_OFFSET_METERS..MAX_ELEVATION_OFFSET_METERS
             ) return null
             return PlacementParameters(distanceMeters, diameterMeters, elevationOffsetMeters)
         }
+
+        /** Raises the center just enough for the base to stand on the aimed point. */
+        fun onGround(distanceMeters: Double, diameterMeters: Double): PlacementParameters? = create(
+            distanceMeters, diameterMeters, diameterMeters * 0.5 * SphereProfile.CENTER_ABOVE_GROUND,
+        )
     }
 }
 
@@ -58,6 +69,57 @@ data class SpherePlacement(
     val center: WorldPoint,
     val parameters: PlacementParameters,
 ) {
+    companion object {
+        /** Assumed height above the street until Distance is adjusted. The camera cannot measure it. */
+        const val EYE_HEIGHT_METERS = 30.0
+        /** Closer to the horizon than this, a small aiming error moves the ground point too far. */
+        const val MIN_DESCENT = 0.0175
+        /** Largest automatic size for each meter of distance. The viewer stays outside even when looking steeply down. */
+        private const val MAX_REAL_SIZE_RATIO = 1.2
+    }
+
+    /**
+     * Stand on level ground where this tap ray meets it, keeping the default apparent size.
+     * Null for a ray at or above the horizon, which can only be a roof or the sky.
+     */
+    fun onGround(): SpherePlacement? = onGround(EYE_HEIGHT_METERS)
+
+    /** The same with a surveyed height above the ground. */
+    fun onGround(eyeHeightMeters: Double): SpherePlacement? {
+        val descent = (origin.yMeters - center.yMeters + parameters.elevationOffsetMeters) / parameters.distanceMeters
+        if (!(descent >= MIN_DESCENT)) return null
+        val base = PlacementParameters.DEFAULT
+        val distance = (eyeHeightMeters / descent)
+            .coerceIn(PlacementParameters.MIN_DISTANCE_METERS, PlacementParameters.MAX_DISTANCE_METERS)
+        val diameter = (distance * base.diameterMeters / base.distanceMeters)
+            .coerceIn(PlacementParameters.MIN_DIAMETER_METERS, PlacementParameters.MAX_DIAMETER_METERS)
+        return adjusted(PlacementParameters.onGround(distance, diameter) ?: return null)
+    }
+
+    /** Stand on a floor measured at this range along the tap ray, keeping the default apparent size. */
+    fun onFloor(distanceMeters: Double): SpherePlacement? {
+        if (!(distanceMeters < PlacementParameters.MIN_DISTANCE_METERS)) return null
+        val base = PlacementParameters.DEFAULT
+        val diameter = (distanceMeters * base.diameterMeters / base.distanceMeters)
+            .coerceAtLeast(PlacementParameters.NEARBY_MIN_DIAMETER_METERS)
+        return adjusted(PlacementParameters.onGround(distanceMeters, diameter) ?: return null)
+    }
+
+    /**
+     * The same ground point at the model's starting size: [SceneModel.startScale] of its real size. Too close for the
+     * real size, it is that share of what the distance allows outdoors, or of a miniature on a floor in reach.
+     */
+    fun atStartingSize(model: SceneModel): SpherePlacement {
+        val largest = MAX_REAL_SIZE_RATIO * parameters.distanceMeters
+        val full = when {
+            model.realSizeMeters <= largest -> model.realSizeMeters
+            parameters.nearby -> parameters.diameterMeters
+            else -> largest
+        }
+        val size = (full * model.startScale).coerceAtLeast(PlacementParameters.NEARBY_MIN_DIAMETER_METERS)
+        return PlacementParameters.onGround(parameters.distanceMeters, size)?.let(::adjusted) ?: this
+    }
+
     /** Rescale the original tap ray before adding the new world-up offset. */
     fun adjusted(parameters: PlacementParameters): SpherePlacement? {
         val dx = center.xMeters - origin.xMeters

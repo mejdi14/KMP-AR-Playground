@@ -2,6 +2,37 @@ package com.mejdi14.kmp_ar_playground
 
 import kotlin.math.*
 
+/** ARCore ambient intensity, filtered in camera time so repeated display frames have no influence. */
+internal class StreetNightMeter {
+    private var revision = -1L
+    private var last = 0L
+    private var level = 0f
+
+    // A subdued fallback until the first valid estimate. Hold through transient tracking gaps.
+    var night = .25f
+        private set
+
+    fun reset() {
+        last = 0L
+        night = .25f
+    }
+
+    fun update(timestamp: Long, intensity: Float, alignmentRevision: Long) {
+        if (revision != alignmentRevision) {
+            reset()
+            revision = alignmentRevision
+        }
+        if (timestamp <= last || !intensity.isFinite() || intensity < 0f) return
+        val sample = intensity.coerceAtMost(1f)
+        val dt = (timestamp - last) * 1e-9f
+        level = if (last == 0L || dt > 1f) sample else level + (sample - level) * (1f - exp(-dt / .4f))
+        last = timestamp
+        // Artistic dusk band in pixel intensity. Apply the ramp after smoothing to reach true zero by day.
+        val t = ((.46f - level) / (.46f - .18f)).coerceIn(0f, 1f)
+        night = t * t * (3f - 2f * t)
+    }
+}
+
 /** Same layer sizes and global (not per-layer) golden angles as SpherePass.swift. */
 internal fun formSeeds(): FloatArray {
     val seeds = FloatArray(96 * 4)
@@ -92,7 +123,7 @@ internal class ProjectedPatch {
             inverse[row + 6] = plane[a] * plane[b + 1] - plane[b] * plane[a + 1]
         }
         val det = inverse[0] * plane[0] + inverse[3] * plane[1] + inverse[6] * plane[2]
-        if (abs(det) < 1e-5f) {
+        if (!det.isFinite() || abs(det) < 1e-5f) {
             inverse.fill(0f)
             return false
         }

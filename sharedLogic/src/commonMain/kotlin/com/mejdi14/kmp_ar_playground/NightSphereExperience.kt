@@ -1,8 +1,33 @@
 package com.mejdi14.kmp_ar_playground
 
-enum class NightSphereStyle {
-    BLUE_CHARACTER,
-    LIGHT_SHOW,
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** Both native menus use this order. Effect IDs select artwork in shaders/Displays.h. */
+@Serializable
+enum class NightSphereStyle(
+    val title: String, val loopSeconds: Int, val effectId: Int = 0, val globeMap: String? = null,
+) {
+    @SerialName("blue-character") BLUE_CHARACTER("Blue Character", 12),
+    @SerialName("light-show") LIGHT_SHOW("Light Show", 60),
+    @SerialName("aurora") AURORA("Aurora", 24, 1),
+    @SerialName("solar-flare") SOLAR_FLARE("Solar Flare", 20, 2),
+    @SerialName("neon-tunnel") NEON_TUNNEL("Neon Tunnel", 12, 3),
+    @SerialName("prism-bloom") PRISM_BLOOM("Prism Bloom", 16, 4),
+    @SerialName("cosmic-eye") COSMIC_EYE("Cosmic Eye", 10, 5),
+    @SerialName("sunset-fox") SUNSET_FOX("Sunset Fox", 12, 6),
+    @SerialName("color-falls") COLOR_FALLS("Color Falls", 18, 7),
+    @SerialName("golden-tide") GOLDEN_TIDE("Golden Tide", 16, 8),
+    @SerialName("liquid-ballet") LIQUID_BALLET("Liquid Ballet", 20, 9),
+    @SerialName("silk-current") SILK_CURRENT("Silk Current", 24, 10),
+    @SerialName("signal-globe") SIGNAL_GLOBE("Signal Globe", 20, 11),
+    @SerialName("giant-eye") GIANT_EYE("Giant Eye", 10, 12),
+    @SerialName("moon") MOON("Moon", 36, 13, "lroc_color_2k.jpg"),
+    @SerialName("earth") EARTH("Earth", 48, 14, "bluemarble-2048.png"),
+    @SerialName("aquarium") AQUARIUM("Aquarium", 24, 15),
+    @SerialName("basketball") BASKETBALL("Basketball", 16, 16);
+
+    val menuLabel = if (loopSeconds == 60) "$title · 1 min" else "$title · $loopSeconds s"
 }
 
 @ConsistentCopyVisibility
@@ -40,7 +65,18 @@ enum class InteractionMode {
     RESETTING,
 }
 
-enum class SceneModel { SPHERE, UNIT01, SHINJI }
+/**
+ * [realSizeMeters] is the width of the sphere and the height of a figure, as [PlacementParameters.diameterMeters].
+ * A new placement starts at [startScale] of the size it would otherwise have.
+ */
+enum class SceneModel(val realSizeMeters: Double, val startScale: Double = 1.0) {
+    /** 516 ft across. Its base makes it 366 ft tall. Full size fills too much of the view, so it starts at half. */
+    SPHERE(157.3, startScale = .5),
+    /** The films keep it near 80 m to the shoulder pylons. The series draws it anywhere from 40 to 200 m. */
+    UNIT01(80.0),
+    /** The chair included, and bowed. The model file is in meters. */
+    SHINJI(.962),
+}
 
 /**
  * Owns one experience in one local tracking world. The native host serializes access and reports
@@ -73,6 +109,7 @@ class NightSphereExperience {
         get() = placementFor(selectedModel)
         private set(value) {
             if (value == null) placements.remove(selectedModel) else placements[selectedModel] = value
+            if (selectedModel == SceneModel.SPHERE) refreshStreet()
         }
 
     /** Choose before tapping, focus a lock, or start a reversible addition to this world. */
@@ -126,6 +163,36 @@ class NightSphereExperience {
 
     private val recipients = mutableMapOf<SpillSurface, SpillRegion>()
 
+    private var walls = emptyList<StreetWall>()
+    private var pavement = PavementFinish.DRY
+    private var glass = false
+    private var paneYaw = 0.0
+
+    fun setMaterials(pavement: PavementFinish, glass: Boolean): Boolean {
+        if (mode != InteractionMode.LOCKED) return false
+        if (this.pavement == pavement && this.glass == glass) return true
+        this.pavement = pavement
+        this.glass = glass
+        refreshStreet()
+        return true
+    }
+
+    /** Read-only by convention. The native renderer keeps this array for the lifetime of a pose. */
+    var streetLight: FloatArray? = null
+        private set
+
+    fun useSurvey(scan: BlueprintScan) {
+        walls = scan.streetWalls()
+        refreshStreet()
+    }
+
+    private fun refreshStreet() {
+        streetLight = placementFor(SceneModel.SPHERE)?.let {
+            StreetLight.uniforms(it, walls, SpillSurface.PAVEMENT !in recipients,
+                recipient(SpillSurface.FACADE), pavement, glass, paneYaw)
+        }
+    }
+
     fun recipient(surface: SpillSurface): SpillRegion? = recipients[surface]
 
     /** Use a fresh displayed-camera tap, independent of the locked building's center. */
@@ -140,13 +207,19 @@ class NightSphereExperience {
             previous?.heightDegrees ?: if (facade) 6.0 else 5.0,
         ) ?: return false
         val depth = previous?.distanceMeters ?: sphere.parameters.distanceMeters
+            .coerceAtLeast(PlacementParameters.MIN_DISTANCE_METERS)
         val adjusted = region.adjusted(depth, region.widthDegrees, region.heightDegrees) ?: return false
         return setRecipient(surface, adjusted)
     }
 
     fun setRecipient(surface: SpillSurface, region: SpillRegion?): Boolean {
         if (mode != InteractionMode.LOCKED) return false
+        val sphere = placementFor(SceneModel.SPHERE) ?: return false
+        if (surface == SpillSurface.FACADE && region?.center != recipient(surface)?.center) {
+            paneYaw = StreetLight.paneYaw(region, sphere)
+        }
         if (region == null) recipients.remove(surface) else recipients[surface] = region
+        refreshStreet()
         return true
     }
 
@@ -169,13 +242,14 @@ class NightSphereExperience {
 
     /** Both the preset format and landmark realignment describe exactly one pose. */
     fun calibration(): SkylineCalibration? = placement?.takeIf { placements.size == 1 }?.let {
-        SkylineCalibration(it, roofline, recipient(SpillSurface.FACADE), recipient(SpillSurface.PAVEMENT))
+        SkylineCalibration(it, roofline, recipient(SpillSurface.FACADE), recipient(SpillSurface.PAVEMENT),
+            if (it.parameters.nearby) emptyList() else walls, paneYaw)
     }
 
     fun capturePreset(): SkylinePreset? {
         if (mode != InteractionMode.LOCKED) return null
         val scene = calibration()?.takeIf { it.canRealign() } ?: return null
-        return SkylinePreset(scene, style, settings)
+        return SkylinePreset(scene, style, settings, pavement, glass)
     }
 
     /** A preset restores one pose for the selected model. Preserve any other locks. */
@@ -184,6 +258,8 @@ class NightSphereExperience {
         if (mode != InteractionMode.AIMING && mode != InteractionMode.LOCKED) return false
         val scene = preset.calibration.realigned(selection) ?: return false
         activeMode = InteractionMode.LOCKED
+        pavement = preset.pavement
+        glass = preset.glass
         applyCalibration(scene)
         style = preset.style
         settings = preset.settings
@@ -200,11 +276,14 @@ class NightSphereExperience {
 
     private fun applyCalibration(scene: SkylineCalibration) {
         clearPlacements()
-        placement = scene.placement
+        walls = scene.walls
         roofline = scene.roofline
         roofHistory.clear()
-        setRecipient(SpillSurface.FACADE, scene.facade)
-        setRecipient(SpillSurface.PAVEMENT, scene.pavement)
+        recipients.clear()
+        scene.facade?.let { recipients[SpillSurface.FACADE] = it }
+        scene.pavement?.let { recipients[SpillSurface.PAVEMENT] = it }
+        paneYaw = scene.paneYaw
+        placement = scene.placement // publish the complete geometry once
     }
 
     fun beginAdjusting(): Boolean {
@@ -238,7 +317,10 @@ class NightSphereExperience {
             return true
         }
         when (activeMode) {
-            InteractionMode.AIMING -> activeMode = InteractionMode.SCANNING
+            InteractionMode.AIMING -> {
+                walls = emptyList()
+                activeMode = InteractionMode.SCANNING
+            }
             InteractionMode.ADJUSTING -> {
                 placement = placementBeforeAdjustment
                 placementBeforeAdjustment = null
@@ -253,12 +335,17 @@ class NightSphereExperience {
         placements.clear()
         placementBeforeAdjustment = null
         modelBeforeAddition = null
+        streetLight = null
     }
 
     /** Discards all poses before the native host resets tracking. */
     fun beginReset(): Boolean {
         if (activeMode == InteractionMode.RESETTING) return false
         recipients.clear()
+        pavement = PavementFinish.DRY
+        glass = false
+        paneYaw = 0.0
+        walls = emptyList()
         roofline = Roofline.EMPTY
         roofHistory.clear()
         activeMode = InteractionMode.RESETTING

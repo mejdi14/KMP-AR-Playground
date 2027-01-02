@@ -23,7 +23,7 @@ class SphereProjection internal constructor(
  * and the matching projection from the same frame and viewport. See docs/COORDINATES.md.
  */
 class PlacementCamera private constructor(
-    private val origin: WorldPoint,
+    internal val origin: WorldPoint,
     private val rotation: Rotation,
     internal val width: Double,
     internal val height: Double,
@@ -63,6 +63,8 @@ class PlacementCamera private constructor(
         }
     }
 
+    internal val focal get() = fx
+
     /** Euclidean range along the ray, independent of the depth clip planes. */
     fun pointAt(xPixels: Double, yPixels: Double, distanceMeters: Double): WorldPoint? {
         if (xPixels !in 0.0..width || yPixels !in 0.0..height ||
@@ -87,6 +89,21 @@ class PlacementCamera private constructor(
             target.xMeters, target.yMeters + parameters.elevationOffsetMeters, target.zMeters,
         ) ?: return null
         return SpherePlacement(origin, center, parameters).takeIf { it.isOutsideShell() }
+    }
+
+    /**
+     * Rows of the matrix from a world direction to homogeneous pixels. The third value is the
+     * depth along the direction, positive in front. Position is ignored, as for distant scenery.
+     */
+    internal fun directionToPixels(): DoubleArray {
+        val x = rotation.apply(1.0, 0.0, 0.0, inverse = false)
+        val y = rotation.apply(0.0, 1.0, 0.0, inverse = false)
+        val z = rotation.apply(0.0, 0.0, 1.0, inverse = false)
+        return doubleArrayOf(
+            fx * x.x - cx * z.x, fx * x.y - cx * z.y, fx * x.z - cx * z.z,
+            -fy * y.x - cy * z.x, -fy * y.y - cy * z.y, -fy * y.z - cy * z.z,
+            -z.x, -z.y, -z.z,
+        )
     }
 
     /** Reject depth-clipped points. Keep offscreen coordinates for partially visible geometry. */

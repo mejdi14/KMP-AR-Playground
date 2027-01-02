@@ -10,7 +10,7 @@ import kotlin.math.*
 internal class HouseEvidence(
     private val across: ShortArray, private val down: ShortArray,
     private val columns: Int, private val rows: Int, private val agree: Double,
-    private val step: Double = .0015, private val horizon: Double = .52 / step,
+    private val step: Double = .0015, private val horizon: Double = .52 / step, private val explain: Boolean = false,
 ) {
     companion object {
         private const val MAX_WIDTH = 520
@@ -32,6 +32,9 @@ internal class HouseEvidence(
     private val top = DoubleArray(MAX_WIDTH + 1)
     private val height = DoubleArray(MAX_WIDTH + 1)
     private val cuts = intArrayOf(6, 3, 9, 5, 7, 2, 10, 4, 8, 1, 11)
+    /** Why the last [find] failed, for reports. Null when only the roof was missing. */
+    var fault: WallFault? = null
+        private set
     private var left = 0
     private var width = 0
 
@@ -42,7 +45,8 @@ internal class HouseEvidence(
         if (left < 0 || right <= left || right >= columns || right - left !in 32..MAX_WIDTH ||
             leftTop !in 0 until leftFoot || rightTop !in 0 until rightFoot || leftFoot > rows || rightFoot > rows ||
             leftFoot - leftTop !in 20..MAX_HEIGHT || rightFoot - rightTop !in 20..MAX_HEIGHT
-        ) return null
+        ) return miss(WallCheck.HOUSE_OUTSIDE, left.toDouble(), 0.0)
+        fault = null
         this.left = left
         width = right - left
         // y = (horizon - slope / step). Account for curvature as well as foreshortening.
@@ -51,13 +55,22 @@ internal class HouseEvidence(
             val b = sine[x] / sine[width]
             top[x] = horizon + (leftTop - horizon) * a + (rightTop - horizon) * b
             height[x] = (leftFoot - leftTop) * a + (rightFoot - rightTop) * b
-            if (!top[x].isFinite() || top[x] < 0 || top[x] + height[x] > rows) return null
+            if (!top[x].isFinite() || top[x] < 0 || top[x] + height[x] > rows) {
+                return if (top[x] + height[x] > rows) miss(WallCheck.HOUSE_OUTSIDE, top[x] + height[x], rows.toDouble())
+                else miss(WallCheck.HOUSE_OUTSIDE, top[x], 0.0)
+            }
         }
         val span = windows()
         if (span == 0) return null
+        fault = null
         if (roofed) return Match(span, 0.0)
         val gable = gable()
         return if (gable > 0) Match(span, gable) else null
+    }
+
+    private fun miss(check: WallCheck, value: Double, limit: Double): Match? {
+        if (explain) fault = WallFault(check, value, limit)
+        return null
     }
 
     private fun plumb(x: Int, y: Int): Int {
@@ -71,6 +84,7 @@ internal class HouseEvidence(
     /** Search a few level cuts, so a short jamb need not make the global list of long corners. */
     private fun windows(): Int {
         var pairs = 0
+        var single = false
         val found = mutableListOf<Opening>()
         for (cut in cuts) {
             found.clear()
@@ -88,21 +102,42 @@ internal class HouseEvidence(
                 val centre = (start + x - 1) / 2
                 val separation = centre - previous
                 if (sign == -direction && separation >= 6 && separation <= .32 * width) {
-                    if (++pairs > MAX_PAIRS) return 0
+                    if (++pairs > MAX_PAIRS) {
+                        miss(WallCheck.HOUSE_CLUTTERED, pairs.toDouble(), MAX_PAIRS.toDouble())
+                        return 0
+                    }
                     val next = opening(previous, centre, level, sign)
                     if (next != null) {
                         for (other in found) {
                             val span = next.centre - other.centre
                             if (span >= .25 * width && aligned(other, next)) return span
+                            if (explain) mismatch(other, next).let { if (it.check >= (fault?.check ?: it.check)) fault = it }
                         }
                         found += next
+                        single = true
                     }
                 }
                 sign = direction
                 previous = centre
             }
         }
+        if (fault == null) miss(WallCheck.HOUSE_WINDOWS_FEW, if (single) 1.0 else 0.0, 2.0)
         return 0
+    }
+
+    /** What keeps two openings from being one row of windows. For reports only. */
+    private fun mismatch(a: Opening, b: Opening): WallFault {
+        val span = (b.centre - a.centre).toDouble() / width
+        if (span < .25) return WallFault(WallCheck.HOUSE_WINDOWS_CLOSE, span, .25)
+        if (a.sign != b.sign) return WallFault(WallCheck.HOUSE_WINDOWS_CONTRAST, 1.0, 2.0)
+        val gap = b.centre - a.centre - (a.width + b.width) / 2
+        val least = max(5, min(a.width, b.width) / 2)
+        if (gap < least) return WallFault(WallCheck.HOUSE_WINDOWS_JOINED, gap.toDouble(), least.toDouble())
+        val offset = max(abs(a.head - b.head), abs(a.sill - b.sill))
+        val tolerance = .035 + 1.5 / min(height[a.centre], height[b.centre])
+        if (offset > tolerance) return WallFault(WallCheck.HOUSE_WINDOWS_UNEVEN, offset, tolerance)
+        val ratio = a.width * height[b.centre].pow(2) / (b.width * height[a.centre].pow(2))
+        return WallFault(WallCheck.HOUSE_WINDOWS_UNLIKE, ratio, if (ratio < .48) .48 else 2.1)
     }
 
     private fun aligned(a: Opening, b: Opening): Boolean {

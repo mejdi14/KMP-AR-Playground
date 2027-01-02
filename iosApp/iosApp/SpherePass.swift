@@ -1,24 +1,41 @@
-import Metal
+import MetalKit
 import SharedLogic
 import simd
 
 struct SphereInstance: Equatable {
     let center: SIMD3<Float>
     let radius: Float
-    /// Local +Z faces the original viewer. Gravity, not the current phone roll, sets +Y.
+    /// Local +Z faces the original viewer before the user turns the model.
+    private let originalFront: SIMD3<Float>
     let front: SIMD3<Float>
+    /// Unit vector toward the sun, in the world. Turning the model leaves it alone.
+    let sun: SIMD3<Float>
 
-    init(center: SIMD3<Float>, radius: Float, origin: SIMD3<Float>) {
+    /// Turn is in radians around the vertical, counterclockwise from above. Zero faces the viewer.
+    /// Without a sun, one stands over the left shoulder of a viewer at the origin.
+    init(center: SIMD3<Float>, radius: Float, origin: SIMD3<Float>, turn: Float = 0, sun: SIMD3<Float>? = nil) {
         self.center = center
         self.radius = radius
         let horizontal = SIMD3(origin.x - center.x, 0, origin.z - center.z)
-        front = simd_length_squared(horizontal) > 1e-8 ? simd_normalize(horizontal) : [0, 0, 1]
+        let facing = simd_length_squared(horizontal) > 1e-8 ? simd_normalize(horizontal) : [0, 0, 1]
+        originalFront = facing
+        front = turn == 0 ? facing : simd_quatf(angle: turn, axis: [0, 1, 0]).act(facing)
+        self.sun = sun ?? Self.axes(facing) * simd_normalize([-0.45, 0.75, 0.55])
     }
 
+    private static func axes(_ front: SIMD3<Float>) -> simd_float3x3 {
+        simd_float3x3([front.z, 0, -front.x], [0, 1, 0], front)
+    }
+
+    /// Rotation from the model to the world.
+    var axes: simd_float3x3 { Self.axes(front) }
+
+    /// Surveyed walls and the ground stay in the original placement's frame.
+    var streetAxes: simd_float3x3 { Self.axes(originalFront) }
+
     var model: simd_float4x4 {
-        let right = SIMD3(front.z, 0, -front.x)
-        return simd_float4x4(SIMD4(right * radius, 0), [0, radius, 0, 0],
-                             SIMD4(front * radius, 0), SIMD4(center, 1))
+        let (right, up, front) = (axes * radius).columns
+        return simd_float4x4(SIMD4(right, 0), SIMD4(up, 0), SIMD4(front, 0), SIMD4(center, 1))
     }
 
     func clipTransform(camera: CameraSnapshot) -> simd_float4x4 {
@@ -29,11 +46,34 @@ struct SphereInstance: Equatable {
 /// A lathed profile in radius units. Wrap indices at the meridian and collapse the
 /// two fans to single points. Duplicate the cut ring only to split the materials.
 struct SphereMesh {
-    static let defaultCut: Float = -0.46
-    static let baseHeight: Float = 0.095
+    static let defaultCut = SphereProfile.shared.CUT
+    static let baseHeight = SphereProfile.shared.BASE_HEIGHT
     let cut: Float
     private(set) var points = [SIMD4<Float>]()
     private(set) var indices = [UInt16]()
+
+    static var bundled: URL? {
+        guard SphereProfile.shared.USE_IMPORTED_MESH else { return nil }
+        return Bundle.main.bundleURL.appendingPathComponent("MputtoSphere.bin")
+    }
+
+    // SPH1 matches SphereMesh.decode on Android. Apple targets are little endian.
+    init(contentsOf url: URL) throws {
+        let data = try Data(contentsOf: url)
+        guard data.count >= 12, data.prefix(4) == Data("SPH1".utf8) else { throw SpherePass.Failure.resources }
+        let vertices = data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
+        let count = data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 8, as: UInt32.self)) }
+        let offset = 12 + vertices * 16
+        guard (3...65535).contains(vertices), count > 0, count % 3 == 0,
+              data.count == offset + count * 2 else { throw SpherePass.Failure.resources }
+        cut = Self.defaultCut
+        points = Array(repeating: .zero, count: vertices)
+        indices = Array(repeating: 0, count: count)
+        _ = points.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 12..<offset) }
+        _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: offset..<data.count) }
+        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && $0.w.isFinite }),
+              indices.allSatisfy({ Int($0) < vertices }) else { throw SpherePass.Failure.resources }
+    }
 
     init(cut: Float) {
         self.cut = cut.isFinite ? min(-0.25, max(-0.8, cut)) : Self.defaultCut
@@ -96,6 +136,9 @@ struct SphereDisplay {
 
     var palette = SphereDisplay.blue
     var emission: Float = 1
+    var effectId: Float = 0
+    var globeMap: String?
+    var effectPhase: Float = 0
     var face = matrix_identity_float3x3
     var eyes = SIMD4<Float>.zero
     var layers = SIMD4<Float>.zero
@@ -108,9 +151,12 @@ struct SphereDisplay {
 
     init(character: CharacterAnimation) {
         emission = character.emission
+        effectId = Float(character.style.effectId)
+        globeMap = character.style.globeMap
+        effectPhase = character.effectPhase
         palette = [character.red, character.green, character.blue]
         layers = [character.visor, character.streaks, character.forms, character.monochrome]
-        motion = [character.spinRadians, character.driftSeconds, character.reducedMotion ? 1 : 0, 0]
+        motion = [character.spinRadians, character.driftSeconds, character.reducedMotion ? 1 : 0, character.yawVelocity]
         let yaw = simd_quatf(angle: character.yaw, axis: [0, 1, 0])
         let pitch = simd_quatf(angle: -character.pitch, axis: [1, 0, 0])
         let roll = simd_quatf(angle: character.roll, axis: [0, 0, 1])
@@ -121,9 +167,11 @@ struct SphereDisplay {
 
 final class SpherePass {
     private let pipeline: MTLRenderPipelineState
-    private let linear: MTLRenderPipelineState
     private let masked: MTLRenderPipelineState
-    private let maskedLinear: MTLRenderPipelineState
+    /// Display alone, and in daylight.
+    private let linear: [MTLRenderPipelineState]
+    private let maskedLinear: [MTLRenderPipelineState]
+    private let mixedLinear: [MTLRenderPipelineState]
     private let depthOnly: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
     private let visibleSurface: MTLDepthStencilState
@@ -131,6 +179,27 @@ final class SpherePass {
     private let indices: MTLBuffer
     private let indexCount: Int
     private let seeds: MTLBuffer
+    private let mapDirectory: URL
+    private let loader: MTKTextureLoader
+    private let untextured: MTLTexture
+    private var globeMaps = [String: MTLTexture]()
+    private let showPipeline: MTLRenderPipelineState?
+    private var showMap: MTLTexture?
+
+    // The Metal shader always declares this texture. Non-planet artwork binds one dummy texel.
+    private func globe(_ file: String?) -> MTLTexture {
+        guard let file else { return untextured }
+        if let texture = globeMaps[file] { return texture }
+        let url = mapDirectory.appendingPathComponent(file)
+        guard let texture = try? loader.newTexture(URL: url, options: [
+            .SRGB: false, .generateMipmaps: true, .origin: MTKTextureLoader.Origin.topLeft
+        ]) else {
+            assertionFailure("Could not load globe map \(file)")
+            return untextured
+        }
+        globeMaps[file] = texture
+        return texture
+    }
 
     /// Three evenly distributed, staggered layers. Index is also the stable shape and hue seed.
     /// The gold angle prevents stacks of centers at the poles. Generated once, never per frame.
@@ -150,7 +219,24 @@ final class SpherePass {
 
     enum Failure: Error { case resources }
 
-    init(device: MTLDevice, library: MTLLibrary, cut: Float = SphereMesh.defaultCut) throws {
+    init(device: MTLDevice, library: MTLLibrary, meshURL: URL? = SphereMesh.bundled,
+         mapDirectory: URL = Bundle.main.bundleURL) throws {
+        self.mapDirectory = mapDirectory
+        loader = MTKTextureLoader(device: device)
+        guard let blank = device.makeTexture(descriptor: .texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
+        )) else { throw Failure.resources }
+        untextured = blank
+        let show = MTLRenderPipelineDescriptor()
+        show.label = "Full-power display artwork"
+        show.vertexFunction = library.makeFunction(name: "showVertex")
+        show.fragmentFunction = library.makeFunction(name: "showFragment")
+        show.colorAttachments[0].pixelFormat = .rgba8Unorm
+        if show.vertexFunction != nil, show.fragmentFunction != nil {
+            showPipeline = try? device.makeRenderPipelineState(descriptor: show)
+        } else {
+            showPipeline = nil
+        }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "Anchored display and plinth"
         descriptor.vertexFunction = library.makeFunction(name: "sphereVertex")
@@ -167,10 +253,22 @@ final class SpherePass {
         masked = try device.makeRenderPipelineState(descriptor: descriptor)
         color.isBlendingEnabled = false
         color.pixelFormat = .rgba16Float
-        descriptor.fragmentFunction = library.makeFunction(name: "sphereLinear")
-        linear = try device.makeRenderPipelineState(descriptor: descriptor)
-        descriptor.fragmentFunction = library.makeFunction(name: "sphereLinearMasked")
-        maskedLinear = try device.makeRenderPipelineState(descriptor: descriptor)
+        func pair(_ name: String) throws -> [MTLRenderPipelineState] {
+            try [false, true].map { day in
+                var day = day
+                let values = MTLFunctionConstantValues()
+                values.setConstantValue(&day, type: .bool, index: 1)
+                descriptor.fragmentFunction = try library.makeFunction(name: name, constantValues: values)
+                return try device.makeRenderPipelineState(descriptor: descriptor)
+            }
+        }
+        linear = try pair("sphereLinear")
+        maskedLinear = try pair("sphereLinearMasked")
+        descriptor.rasterSampleCount = 4
+        descriptor.colorAttachments[1].pixelFormat = .rgba16Float
+        mixedLinear = try pair("sphereMixed")
+        descriptor.rasterSampleCount = 1
+        descriptor.colorAttachments[1].pixelFormat = .invalid
         color.pixelFormat = CameraPass.colorFormat
         descriptor.fragmentFunction = nil
         color.writeMask = []
@@ -181,7 +279,7 @@ final class SpherePass {
         let surfaceDescriptor = MTLDepthStencilDescriptor()
         surfaceDescriptor.depthCompareFunction = .equal
 
-        let mesh = SphereMesh(cut: cut)
+        let mesh = try meshURL.map { try SphereMesh(contentsOf: $0) } ?? SphereMesh(cut: SphereMesh.defaultCut)
         let seeds = Self.formSeeds()
         guard let seeds = device.makeBuffer(bytes: seeds, length: seeds.count * MemoryLayout<SIMD4<Float>>.stride),
               let depth = device.makeDepthStencilState(descriptor: depthDescriptor),
@@ -198,9 +296,46 @@ final class SpherePass {
         indexCount = mesh.indices.count
     }
 
+    private func bindDisplay(_ display: SphereDisplay, encoder: MTLRenderCommandEncoder,
+                             viewer: SIMD4<Float>, emission: Float) {
+        var uniforms = (viewer, SIMD4(emission, cut, SphereMesh.baseHeight, display.effectId),
+                        display.face, display.eyes, SIMD4(display.palette, display.effectPhase), display.layers, display.motion)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
+        encoder.setFragmentBuffer(seeds, offset: 0, index: 1)
+        encoder.setFragmentTexture(globe(display.globeMap), index: 4)
+    }
+
+    /// Written and sampled on the same serial queue as the building. Only return a
+    /// texture when this frame's art and all its filtered levels were encoded.
+    func drawShow(_ display: SphereDisplay, commands: MTLCommandBuffer) -> MTLTexture? {
+        guard let showPipeline else { return nil }
+        if showMap == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 128,
+                                                             height: 64, mipmapped: true)
+            d.storageMode = .private
+            d.usage = [.renderTarget, .shaderRead]
+            showMap = commands.device.makeTexture(descriptor: d)
+        }
+        guard let showMap else { return nil }
+        let target = MTLRenderPassDescriptor()
+        target.colorAttachments[0].texture = showMap
+        target.colorAttachments[0].loadAction = .dontCare
+        target.colorAttachments[0].storeAction = .store
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else { return nil }
+        encoder.setRenderPipelineState(showPipeline)
+        bindDisplay(display, encoder: encoder, viewer: .zero, emission: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        guard let blit = commands.makeBlitCommandEncoder() else { return nil }
+        blit.generateMipmaps(for: showMap)
+        blit.endEncoding()
+        return showMap
+    }
+
     func encode(sphere: SphereInstance, camera: CameraSnapshot, encoder: MTLRenderCommandEncoder,
                 visibility: Float = 1, display: SphereDisplay = SphereDisplay(), hdr: Bool = false,
-                roof: MTLTexture? = nil) {
+                roof: MTLTexture? = nil, light: SceneLight = SceneLight(level: 0),
+                mixed: Bool = false) {
         guard visibility > 0 else { return }
         let modelView = camera.view * sphere.model
         var clip = camera.projection * modelView
@@ -208,11 +343,14 @@ final class SpherePass {
         let distance = simd_length(SIMD3(viewer.x, viewer.y, viewer.z)) * sphere.radius
         let emission = display.emission.isFinite ? min(1, max(display.emission, 0)) : 0
         // Mild atmospheric extinction for an extended luminous surface.
-        var uniforms = (SIMD4(viewer.x, viewer.y, viewer.z, min(visibility, 1)),
-                        SIMD4(emission * exp(-0.00012 * distance), cut, SphereMesh.baseHeight, 0),
-                        display.face, display.eyes, SIMD4(display.palette, 0), display.layers, display.motion)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 0)
-        encoder.setFragmentBuffer(seeds, offset: 0, index: 1)
+        bindDisplay(display, encoder: encoder, viewer: SIMD4(viewer.x, viewer.y, viewer.z, min(visibility, 1)),
+                    emission: emission * exp(-0.00012 * distance))
+        let daytime = hdr && light.measured && light.day > 0
+        // Always bound, because the shader declares it.
+        var day = (SIMD4(light.sky, light.day), SIMD4(light.ground, 0), SIMD4(light.sun, 0),
+                   SIMD4(sphere.axes.transpose * sphere.sun, light.display),
+                   SIMD4(light.air, 1 - exp(-0.00005 * distance)), SIMD4(light.glare, 0))
+        encoder.setFragmentBytes(&day, length: MemoryLayout.size(ofValue: day), index: 3)
         encoder.setDepthStencilState(depth)
         encoder.setFrontFacing(.counterClockwise)
         encoder.setCullMode(.back)
@@ -228,11 +366,16 @@ final class SpherePass {
             draw()
             encoder.setDepthStencilState(visibleSurface)
         }
-        if let roof {
+        if mixed {
+            var options = SIMD2<Float>(1 - exp(-0.00015 * distance), roof == nil ? 0 : 1)
+            encoder.setFragmentBytes(&options, length: MemoryLayout.size(ofValue: options), index: 4)
+            encoder.setFragmentTexture(roof ?? untextured, index: 5)
+            encoder.setRenderPipelineState(mixedLinear[daytime ? 1 : 0])
+        } else if let roof {
             encoder.setFragmentTexture(roof, index: 5)
-            encoder.setRenderPipelineState(hdr ? maskedLinear : masked)
+            encoder.setRenderPipelineState(hdr ? maskedLinear[daytime ? 1 : 0] : masked)
         } else {
-            encoder.setRenderPipelineState(hdr ? linear : pipeline)
+            encoder.setRenderPipelineState(hdr ? linear[daytime ? 1 : 0] : pipeline)
         }
         draw()
     }

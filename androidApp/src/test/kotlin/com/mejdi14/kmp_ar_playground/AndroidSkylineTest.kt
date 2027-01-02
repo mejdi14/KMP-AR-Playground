@@ -10,6 +10,43 @@ import kotlinx.serialization.json.*
 
 class AndroidSkylineTest {
     @Test
+    fun imageFallbackRemembersTheGlassOverride() {
+        val state = AndroidNightSphereState()
+        assertFalse(state.snapshot.value.depthSupported)
+        assertTrue(state.snapshot.value.automaticOcclusion)
+        state.setDepthSupported(true)
+        assertEquals(true, state.snapshot.value.automaticOcclusion)
+        state.setAutomaticOcclusion(false)
+        assertEquals(false, state.snapshot.value.automaticOcclusion)
+        state.setDepthSupported(false)
+        assertFalse(state.snapshot.value.depthSupported)
+        assertFalse(state.snapshot.value.automaticOcclusion)
+        state.setDepthSupported(true)
+        assertEquals(false, state.snapshot.value.automaticOcclusion)
+    }
+
+    @Test
+    fun rendersBetweenCameraCapturesWithoutAddingScanEvidence() {
+        for ((refresh, expected) in listOf(60 to 60, 90 to 45, 120 to 60)) {
+            val cadence = DisplayCadence()
+            val clock = FrameClock()
+            var draws = 0
+            var captures = 0
+            for (i in 0 until refresh) {
+                val now = 1_000_000_000L + i * 1_000_000_000L / refresh
+                if (!cadence.due(now)) continue
+                assertTrue(clock.accept(1L + i * 30 / refresh, now))
+                if (clock.fresh) captures++
+                draws++
+            }
+            assertEquals(expected, draws)
+            assertEquals(30, captures)
+            assertFalse(clock.accept(30, clock.receivedNs + FRAME_TIMEOUT_NS + 1))
+            assertFalse(clock.fresh)
+        }
+    }
+
+    @Test
     fun repeatedImageExpiresAndResumeNeedsNewTimestamp() {
         val time = FrameClock()
         assertFalse(time.accept(0, 1))
@@ -83,7 +120,8 @@ class AndroidSkylineTest {
         out.resolve("camera.vert").writeText(SkylineShaders.CAMERA_VERTEX)
         out.resolve("camera.frag").writeText(SkylineShaders.CAMERA_FRAGMENT)
         out.resolve("sphere.vert").writeText(SkylineShaders.SPHERE_VERTEX)
-        out.resolve("sphere.frag").writeText(SkylineShaders.SPHERE_FRAGMENT)
+        val displays = File(checkNotNull(System.getProperty("skyline.shaders")), "Displays.h")
+        out.resolve("sphere.frag").writeText(NightShaders.sphere(displays.readText()))
         val state = AndroidNightSphereState()
         var peak = 0.0
         var model: FloatArray? = null
@@ -97,8 +135,9 @@ class AndroidSkylineTest {
                 state.trackedFrame(0, viewport, now)
                 state.update { beginAiming() }
                 state.submit(0, SubmittedCamera(camera, viewport, now, state.snapshot.value.alignmentRevision))
-                state.aimAt(tap[0] / w, tap[1] / h, viewport, now)
-                state.trackedFrame(0, viewport, now)
+                // The replay compares fixed synthetic geometry, not where the app lets people place.
+                val fixture = camera.place(tap[0].toDouble(), tap[1].toDouble(), PlacementParameters.DEFAULT)!!
+                assertTrue(state.update { place(fixture) })
                 assertTrue(state.update { lock() })
             }
             val placement = state.trackedFrame(0, viewport, now)!!.placement!!

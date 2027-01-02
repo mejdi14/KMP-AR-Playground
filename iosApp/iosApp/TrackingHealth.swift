@@ -69,6 +69,12 @@ struct TrackingHealth {
             timestamp > (lastFrame ?? started) && (0...0.2).contains(now - timestamp)
     }
 
+    /// A short repeat may carry a new animation sample. It cannot prove tracking,
+    /// refresh a tap, extend the stall deadline or count as a second scan observation.
+    func canRedraw(_ timestamp: TimeInterval, now: TimeInterval) -> Bool {
+        reason == .normal && timestamp == lastFrame && (0...0.083).contains(now - timestamp)
+    }
+
     mutating func receive(_ state: Reason, camera: CameraSnapshot, now: TimeInterval) {
         guard accepts(camera.timestamp, now: now) else { return }
         lastFrame = camera.timestamp

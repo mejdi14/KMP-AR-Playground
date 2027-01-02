@@ -41,6 +41,10 @@ struct RoofMask {
 /// avoids cracks and over-blending at corners or overlapping curtains.
 final class RoofPass {
     private let mask: MTLRenderPipelineState
+    private let depthPass: MTLRenderPipelineState
+    private let peoplePass: MTLRenderPipelineState
+    private let layersPass: MTLRenderPipelineState
+    private let foregroundPass: MTLRenderPipelineState
     private let overlay: MTLDepthStencilState
     private let guide: MTLRenderPipelineState
     private let ring: MTLRenderPipelineState
@@ -58,6 +62,15 @@ final class RoofPass {
         d.colorAttachments[0].pixelFormat = .r8Unorm
         d.rasterSampleCount = 4
         mask = try device.makeRenderPipelineState(descriptor: d)
+        d.vertexFunction = library.makeFunction(name: "cameraVertex")
+        d.fragmentFunction = library.makeFunction(name: "foregroundVisibility")
+        foregroundPass = try device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = library.makeFunction(name: "depthVisibility")
+        depthPass = try device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = library.makeFunction(name: "peopleVisibility")
+        peoplePass = try device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = library.makeFunction(name: "layeredVisibility")
+        layersPass = try device.makeRenderPipelineState(descriptor: d)
         d.vertexFunction = library.makeFunction(name: "cornerVertex")
         d.fragmentFunction = library.makeFunction(name: "cornerFragment")
         d.colorAttachments[0].pixelFormat = CameraPass.colorFormat
@@ -68,12 +81,9 @@ final class RoofPass {
         ring = try device.makeRenderPipelineState(descriptor: d)
     }
 
-    func visibility(_ roof: RoofMask, _ camera: CameraSnapshot, _ commands: MTLCommandBuffer) throws -> MTLTexture? {
-        guard roof.points.count > 1 else {
-            samples = nil
-            resolved = nil
-            return nil
-        }
+    func visibility(_ roof: RoofMask, _ camera: CameraSnapshot, _ commands: MTLCommandBuffer,
+                    foreground: ForegroundFilter.Matte?) throws -> MTLTexture? {
+        guard roof.points.count > 1 || foreground != nil else { return nil }
         let width = Int(camera.viewport.width), height = Int(camera.viewport.height)
         if resolved?.width != width || resolved?.height != height || samples == nil {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: width,
@@ -94,14 +104,44 @@ final class RoofPass {
         let color = target.colorAttachments[0]!
         color.texture = samples
         color.resolveTexture = resolved
-        color.loadAction = .clear
+        color.loadAction = foreground == nil ? .clear : .dontCare
         color.clearColor = MTLClearColorMake(1, 1, 1, 1)
         color.storeAction = .multisampleResolve
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: target) else {
             throw SpherePass.Failure.resources
         }
-        encoder.setRenderPipelineState(mask)
-        roof.draw(camera, encoder)
+        if let foreground {
+            // Same display crop and rotation as the camera. Roof triangles can only hide more.
+            var transform = camera.displayToImage
+            encoder.setVertexBytes(&transform, length: MemoryLayout.size(ofValue: transform), index: 0)
+            switch foreground {
+            case let .filtered(state, luma):
+                encoder.setRenderPipelineState(foregroundPass)
+                encoder.setFragmentTexture(state, index: 0)
+                encoder.setFragmentTexture(luma, index: 1)
+            case let .depth(depth, confidence, limit):
+                var limit = limit
+                encoder.setRenderPipelineState(depthPass)
+                encoder.setFragmentTexture(depth, index: 0)
+                encoder.setFragmentTexture(confidence, index: 1)
+                encoder.setFragmentBytes(&limit, length: MemoryLayout<Float>.size, index: 0)
+            case let .people(mask):
+                encoder.setRenderPipelineState(peoplePass)
+                encoder.setFragmentTexture(mask, index: 0)
+            case let .layers(people, walls, luma):
+                var present = SIMD2<UInt32>(people == nil ? 0 : 1, walls == nil ? 0 : 1)
+                encoder.setRenderPipelineState(layersPass)
+                encoder.setFragmentTexture(people ?? luma, index: 0)
+                encoder.setFragmentTexture(walls ?? luma, index: 1)
+                encoder.setFragmentTexture(luma, index: 2)
+                encoder.setFragmentBytes(&present, length: MemoryLayout.size(ofValue: present), index: 0)
+            }
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        if roof.points.count > 1 {
+            encoder.setRenderPipelineState(mask)
+            roof.draw(camera, encoder)
+        }
         encoder.endEncoding()
         return resolved
     }

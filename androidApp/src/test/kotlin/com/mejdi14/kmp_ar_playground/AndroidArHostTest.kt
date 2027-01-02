@@ -48,8 +48,8 @@ class AndroidArHostTest {
     private fun aiming() = AndroidNightSphereState().apply {
         trackedFrame(world, viewport, 1L)
         update { beginAiming() }
-        submit(world, submitted())
-        aimAt(0.5f, 0.5f, viewport, 2L)
+        submit(world, submitted(revision = snapshot.value.alignmentRevision))
+        aimAt(0.5f, 0.7f, viewport, 2L)
     }
 
     @Test
@@ -93,9 +93,12 @@ class AndroidArHostTest {
     fun placementIsLockedUntilExplicitWorldReset() {
         val state = aiming()
         val world = state.world
-        state.submit(world, submitted(0.3))
+        state.submit(world, submitted(0.3, state.snapshot.value.alignmentRevision))
         val placement = assertNotNull(state.trackedFrame(world, viewport, 3L)!!.placement)
-        assertEquals(WorldPoint.create(0.0, 0.0, -500.0), placement.center)
+        val parameters = placement.parameters
+        val foot = placement.center.yMeters - parameters.elevationOffsetMeters
+        assertEquals(-SpherePlacement.EYE_HEIGHT_METERS, foot, 1e-6)
+        assertEquals(parameters.diameterMeters * .5 * SphereProfile.CENTER_ABOVE_GROUND, parameters.elevationOffsetMeters, 1e-9)
         assertEquals(InteractionMode.ADJUSTING, state.snapshot.value.mode)
         state.update { lock() }
         state.aimAt(0.5f, 0.5f, viewport, 4L)
@@ -119,6 +122,19 @@ class AndroidArHostTest {
         state.aimAt(0.5f, 0.5f, viewport, 5L)
         state.submit(0, null)
         assertNull(state.trackedFrame(0, viewport, 6L)!!.placement)
+    }
+
+    @Test
+    fun roofsAndSkyAreRefusedAndTheNextGroundTapWorks() {
+        val state = aiming()
+        for (y in listOf(0.1f, 0.5f)) {
+            state.aimAt(0.5f, y, viewport, 4L)
+            val refused = state.trackedFrame(0, viewport, 5L)!!
+            assertNull(refused.placement)
+            assertTrue(refused.tapFailed)
+        }
+        state.aimAt(0.5f, 0.8f, viewport, 4L)
+        assertNotNull(state.trackedFrame(0, viewport, 5L)!!.placement)
     }
 
     private fun locked() = aiming().apply {
