@@ -59,6 +59,10 @@ class SiteSurvey internal constructor(
         const val STOREY_METERS = 2.7
         /** Eye level above the floor someone stands on. */
         const val EYE_ABOVE_FLOOR = 1.5
+        /** Heights above the ground that window rows can be believed for, from one floor up to the top of a tall tower. */
+        private val EYE_HEIGHTS = 4.0..130.0
+        /** Window rows that put a wall this much nearer than its foot mean the foot was something in front of it. */
+        private const val HIDDEN = .93
         /** Smallest sphere worth offering, and how small it may look: its width over its distance. */
         private const val SMALLEST = PlacementParameters.MIN_DIAMETER_METERS
         private const val SLIMMEST = .09
@@ -70,22 +74,30 @@ class SiteSurvey internal constructor(
     }
 
     /**
-     * Height above the ground from a tall facade: its window rows give its distance, and the angle
-     * down to its foot then gives the viewer's height. Null without a facade that rises past the horizon.
+     * Height above the ground from tall facades: window rows give the distance of one, and the angle down to its
+     * foot then gives the viewer's height. Null without a facade that rises past the horizon.
      */
     internal val rowsEyeHeight: Double? = tower()
         ?.let { rowsEye(it) }
-        ?.takeIf { it in 4.0..250.0 }
+        ?.takeIf { it in EYE_HEIGHTS }
 
-    private fun tower() = walls
-        .filter { it.storey > 0 && it.left.top > .03 && it.right.top > .03 }
-        .maxByOrNull { it.score }
+    /**
+     * The facade whose eye height most of the others agree with, each counted by its score. A foot behind trees
+     * or a roof seems too far away and gives too little height, and a pattern finer than the floors gives too much.
+     */
+    private fun tower(): WallTrace? {
+        val towers = walls.filter { it.storey > 0 && it.left.top > .03 && it.right.top > .03 }
+        return towers.maxWithOrNull(compareBy({ one ->
+            towers.sumOf { if (abs(ln(rowsEye(it) / rowsEye(one))) < .15) it.score else 0.0 }
+        }, { it.score }))
+    }
 
     private fun rowsEye(tower: WallTrace) = STOREY_METERS / tower.storey * -tower.left.foot
 
     internal fun measure(floor: Int?, observer: SurveyObserver? = null): Measurements {
         if (observer != null && rowsEyeHeight == null) tower()?.let {
-            observer.refused("measure", it.left, it.right, WallCheck.EYE_HEIGHT, rowsEye(it), if (rowsEye(it) < 4) 4.0 else 250.0)
+            val limit = if (rowsEye(it) < EYE_HEIGHTS.start) EYE_HEIGHTS.start else EYE_HEIGHTS.endInclusive
+            observer.refused("measure", it.left, it.right, WallCheck.EYE_HEIGHT, rowsEye(it), limit)
         }
         val eye = floor?.let { eyeHeightOnFloor(it) } ?: rowsEyeHeight ?: SpherePlacement.EYE_HEIGHT_METERS
         val scale = when {
@@ -96,19 +108,29 @@ class SiteSurvey internal constructor(
         return measure(eye, scale, observer)
     }
 
-    internal fun measure(eye: Double, scale: SurveyScale, observer: SurveyObserver? = null) = Measurements(eye, scale, walls.mapIndexedNotNull { index, trace ->
+    internal fun measure(eye: Double, scale: SurveyScale, observer: SurveyObserver? = null) = Measurements(eye, scale, walls.mapIndexedNotNull { index, seen ->
         fun refuse(check: WallCheck, value: Double, limit: Double) {
-            observer?.refused("measure", trace.left, trace.right, check, value, limit)
+            observer?.refused("measure", seen.left, seen.right, check, value, limit)
         }
-        // Rows that disagree with the ground distance by this much are shutters, tiles or blinds.
-        if (trace.storey > 0 && scale == SurveyScale.WINDOW_ROWS) {
-            val ratio = (STOREY_METERS / trace.storey) / (eye / -trace.left.foot)
-            if (ratio !in .6..1.6) {
-                refuse(WallCheck.ROWS_DISAGREE, ratio, if (ratio < .6) .6 else 1.6)
+        var trace = seen
+        val rows = rowsEyeHeight
+        if (seen.storey > 0 && rows != null) {
+            // How far away the rows put this wall, as a share of the distance of the line taken for its foot.
+            var ratio = rowsEye(seen) / rows
+            // Every second floor or every half one. The foot tells which, if it then agrees.
+            for (floors in listOf(2.0, 3.0, 1 / 2.0, 1 / 3.0)) if (ratio * floors in .87..1.15) {
+                trace = seen.copy(storey = seen.storey / floors)
+                ratio *= floors
+                break
+            }
+            if (ratio !in .5..1.6) {
+                // Rows that disagree this much are shutters, tiles or blinds.
+                refuse(WallCheck.ROWS_DISAGREE, ratio, if (ratio < .5) .5 else 1.6)
                 return@mapIndexedNotNull null
             }
-        } else if (trace.storey > 0 && trace.footline < .65 && trace.left.top < 0) {
-            refuse(WallCheck.ROWS_WITHOUT_FOOT, trace.footline, .65)
+            if (ratio < HIDDEN) trace = behind(trace, ratio)
+        } else if (seen.storey > 0 && seen.footline < .65 && seen.left.top < 0) {
+            refuse(WallCheck.ROWS_WITHOUT_FOOT, seen.footline, .65)
             return@mapIndexedNotNull null
         }
         fun plan(c: Corner): PlanPoint {
@@ -118,6 +140,16 @@ class SiteSurvey internal constructor(
         SurveyedWall(index, trace, plan(trace.left), plan(trace.right))
             .takeIf { it.height >= 2.2 && it.width >= 2.5 && it.left.range < 900 && it.right.range < 900 || tooSmall(it, ::refuse) }
     })
+
+    /**
+     * Trees or a nearer roof hide the foot of this wall, so the line found there is too far away. Its window rows
+     * give the distance of its first corner, [share] of what the foot would say. Its level roofline gives the other.
+     */
+    private fun behind(w: WallTrace, share: Double): WallTrace {
+        val left = w.left.foot / share
+        val right = if (min(w.left.top, w.right.top) > .06) left * w.right.top / w.left.top else w.right.foot / share
+        return w.copy(left = w.left.copy(foot = left), right = w.right.copy(foot = right))
+    }
 
     /** Always false. Says which of the limits in meters a wall missed. */
     private fun tooSmall(w: SurveyedWall, refuse: (WallCheck, Double, Double) -> Unit): Boolean {
@@ -284,12 +316,21 @@ class SiteSurveyor {
         observer?.mapped(current)
         if (current.samples >= 4 && current.samples - searched >= 2) {
             searched = current.samples
+            tilt(current.level())
             confirm(WallFinder(current, observer).find())
         }
-        val walls = settled.mapIndexed { i, w -> w.copy(storey = storey(w, readings[i])) }
+        // Where the phone sees them now, which is also where they are drawn.
+        val walls = settled.mapIndexed { i, w -> w.moved(current.drift, 0.0).copy(storey = storey(w, readings[i])) }
         val lawn = BooleanArray(SurveyMap.BLOCKS_ACROSS * SurveyMap.BLOCKS_DOWN) { current.lawn(it) }
-        return SiteSurvey(origin!!, walls, current.samples, current.dark, outdoors(current), lawn, current.azimuth(0.0),
+        return SiteSurvey(origin!!, walls, current.samples, current.dark, outdoors(current), lawn, current.azimuth(0.0) + current.drift,
             pendingWall && current.samples < SurveyMap.MAX_SAMPLES)
+    }
+
+    /** Walls found before the map was leveled are as much off as it was. */
+    private fun tilt(slope: Double) {
+        if (slope == 0.0) return
+        candidates = candidates.map { it.moved(0.0, -slope) }
+        for (i in settled.indices) settled[i] = settled[i].moved(0.0, -slope)
     }
 
     // A wall has to turn up twice with more evidence in between. Then it stays, even if a curtain covers it.

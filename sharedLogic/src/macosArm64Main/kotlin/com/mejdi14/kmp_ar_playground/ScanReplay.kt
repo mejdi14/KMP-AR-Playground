@@ -115,7 +115,7 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
         /** Closest refusals kept for each way of looking. */
         const val CLOSEST = 30
         /** These lost to a better outline, so they explain nothing. They are only counted. */
-        val REPLACED = setOf(WallCheck.OVERLAPPED, WallCheck.TOO_MANY, WallCheck.JOINED, WallCheck.STACKED)
+        val REPLACED = setOf(WallCheck.OVERLAPPED, WallCheck.TOO_MANY, WallCheck.JOINED, WallCheck.STACKED, WallCheck.BEHIND_LOWER)
         /** More than a phone shows between a tap and the frame it was aimed at. */
         const val RECENT = 30
     }
@@ -255,6 +255,8 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
         val map = seen.map
         val searched = seen.found != null
         // A search only happens at every other view. Listing the edges again changes nothing.
+        // The map keeps the heading of the first view. Everything is listed as this view shows it, like the walls.
+        val drift = map?.drift ?: 0.0
         val edges = if (searched || map == null || result == null) seen.edges else WallFinder(map).edges().also { seen.edgeCount = it.size }
         emit("view") {
             put("line", line)
@@ -265,6 +267,7 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
             put("replayMilliseconds", took.inWholeMicroseconds / 1000.0)
             if (result == null || map == null) return@emit
             put("samples", result.samples)
+            put("drift", drift.short(5))
             put("dark", result.dark)
             put("pending", result.pendingWall)
             put("searched", searched)
@@ -283,7 +286,7 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
             putJsonArray("edges") {
                 edges.take(WallFinder.MAX_EDGES).forEach {
                     addJsonArray {
-                        add(map.azimuth(it.column.toDouble()).short(5))
+                        add((map.azimuth(it.column.toDouble()) + drift).short(5))
                         add(SurveyMap.slope(it.top.toDouble()).short(5))
                         add(SurveyMap.slope(it.foot.toDouble()).short(5))
                         add(it.support)
@@ -291,16 +294,16 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
                 }
             }
             putJsonArray("walls") { result.walls.forEach { add(wall(it)) } }
-            putJsonArray("settledNow") { seen.settled.forEach { add(wall(it)) } }
-            put("lawnLeft", map.azimuth(0.0).short(5))
+            putJsonArray("settledNow") { seen.settled.forEach { add(wall(it.moved(drift, 0.0))) } }
+            put("lawnLeft", (map.azimuth(0.0) + drift).short(5))
             putJsonArray("lawn") { for (b in 0 until SurveyMap.BLOCKS_ACROSS * SurveyMap.BLOCKS_DOWN) if (map.lawn(b)) add(b) }
             putJsonObject("groundRefused") {
                 for (check in LawnCheck.entries) if (seen.ground[check.ordinal] > 0) put(check.name, seen.ground[check.ordinal])
             }
             if (searched) {
                 put("houseCorners", seen.corners)
-                putJsonArray("candidates") { seen.found.orEmpty().forEach { add(wall(it)) } }
-                putRefusals(seen.refusals)
+                putJsonArray("candidates") { seen.found.orEmpty().forEach { add(wall(it.moved(drift, 0.0))) } }
+                putRefusals(seen.refusals, drift)
             }
         }
     }
@@ -419,7 +422,7 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
     }
 
     /** All counts, and for each way of looking the refusals that got furthest and then missed by least. */
-    private fun JsonObjectBuilder.putRefusals(all: List<Notes.Refusal>) {
+    private fun JsonObjectBuilder.putRefusals(all: List<Notes.Refusal>, drift: Double = 0.0) {
         putJsonObject("refused") {
             all.groupingBy { it.stage }.eachCount().keys.forEach { stage ->
                 putJsonObject(stage) {
@@ -436,8 +439,8 @@ private class ScanReplay(private val write: (String) -> Unit, private val read: 
                         put("check", r.fault.check.name)
                         put("value", r.fault.value.short(5))
                         put("limit", r.fault.limit.short(5))
-                        put("left", corner(r.left))
-                        put("right", corner(r.right))
+                        put("left", corner(r.left.copy(azimuth = r.left.azimuth + drift)))
+                        put("right", corner(r.right.copy(azimuth = r.right.azimuth + drift)))
                     }
                 }
             }
