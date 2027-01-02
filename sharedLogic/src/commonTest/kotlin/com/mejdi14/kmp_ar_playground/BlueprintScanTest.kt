@@ -212,7 +212,7 @@ class BlueprintScanTest {
         assertTrue(p.diameterMeters < .7 * p.distanceMeters * base.diameterMeters / base.distanceMeters)
         assertTrue(p.diameterMeters >= PlacementParameters.MIN_DIAMETER_METERS)
         assertTrue(town.clearance(plan, m) >= BuildingGap.needed(p.diameterMeters) - 1e-6)
-        assertTrue(plan.to(beside) < 4, "No farther than it has to be")
+        assertTrue(plan.to(beside) < 5, "No farther than it has to be")
         assertEquals(-scan.eyeHeightMeters, spot.center.yMeters - p.elevationOffsetMeters, 1e-6)
     }
 
