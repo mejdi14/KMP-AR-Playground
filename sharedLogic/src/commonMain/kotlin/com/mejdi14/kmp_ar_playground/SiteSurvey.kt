@@ -284,12 +284,21 @@ class SiteSurveyor {
         observer?.mapped(current)
         if (current.samples >= 4 && current.samples - searched >= 2) {
             searched = current.samples
+            tilt(current.level())
             confirm(WallFinder(current, observer).find())
         }
-        val walls = settled.mapIndexed { i, w -> w.copy(storey = storey(w, readings[i])) }
+        // Where the phone sees them now, which is also where they are drawn.
+        val walls = settled.mapIndexed { i, w -> w.moved(current.drift, 0.0).copy(storey = storey(w, readings[i])) }
         val lawn = BooleanArray(SurveyMap.BLOCKS_ACROSS * SurveyMap.BLOCKS_DOWN) { current.lawn(it) }
-        return SiteSurvey(origin!!, walls, current.samples, current.dark, outdoors(current), lawn, current.azimuth(0.0),
+        return SiteSurvey(origin!!, walls, current.samples, current.dark, outdoors(current), lawn, current.azimuth(0.0) + current.drift,
             pendingWall && current.samples < SurveyMap.MAX_SAMPLES)
+    }
+
+    /** Walls found before the map was leveled are as much off as it was. */
+    private fun tilt(slope: Double) {
+        if (slope == 0.0) return
+        candidates = candidates.map { it.moved(0.0, -slope) }
+        for (i in settled.indices) settled[i] = settled[i].moved(0.0, -slope)
     }
 
     // A wall has to turn up twice with more evidence in between. Then it stays, even if a curtain covers it.

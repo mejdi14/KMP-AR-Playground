@@ -24,7 +24,12 @@ internal data class WallTrace(
     val left: Corner, val right: Corner, val score: Double, val storey: Double,
     val roofline: Double, val footline: Double, val closedLeft: Boolean = true, val closedRight: Boolean = true,
     val pillars: List<Double> = emptyList(), val house: Boolean = false,
-)
+) {
+    fun moved(azimuth: Double, slope: Double): WallTrace {
+        fun Corner.moved() = Corner(this.azimuth + azimuth, top + slope, foot + slope)
+        return copy(left = left.moved(), right = right.moved())
+    }
+}
 
 /** Pairs plumb edges, then keeps a pair only if the roofline and foot it predicts are in the image. */
 internal class WallFinder(private val map: SurveyMap, private val observer: SurveyObserver? = null) {
