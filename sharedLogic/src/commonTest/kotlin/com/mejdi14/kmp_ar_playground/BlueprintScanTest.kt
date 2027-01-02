@@ -89,7 +89,7 @@ class BlueprintScanTest {
         assertEquals(-scan.eyeHeightMeters, spot.center.yMeters - p.elevationOffsetMeters, 1e-6)
         val m = town.measure(null)
         val plan = PlanPoint(spot.center.xMeters - town.origin.xMeters, spot.center.zMeters - town.origin.zMeters)
-        assertTrue(town.clearance(plan, m) >= p.diameterMeters / 2)
+        assertTrue(town.clearance(plan, m) >= BuildingGap.needed(p.diameterMeters) - 1e-6)
         assertNull(scan.takeOffer(9.2), "One tap, one sphere")
     }
 
@@ -210,18 +210,64 @@ class BlueprintScanTest {
         val plan = PlanPoint(spot.center.xMeters - town.origin.xMeters, spot.center.zMeters - town.origin.zMeters)
         val base = PlacementParameters.DEFAULT
         assertTrue(p.diameterMeters < .7 * p.distanceMeters * base.diameterMeters / base.distanceMeters)
-        assertTrue(town.clearance(plan, m) >= p.diameterMeters / 2 || p.diameterMeters == PlacementParameters.MIN_DIAMETER_METERS)
+        assertTrue(p.diameterMeters >= PlacementParameters.MIN_DIAMETER_METERS)
+        assertTrue(town.clearance(plan, m) >= BuildingGap.needed(p.diameterMeters) - 1e-6)
+        assertTrue(plan.to(beside) < 4, "No farther than it has to be")
         assertEquals(-scan.eyeHeightMeters, spot.center.yMeters - p.elevationOffsetMeters, 1e-6)
     }
 
     @Test
-    fun aChosenModelStandsAtItsStartingSizeWhereTheDistanceAllows() {
+    fun aTapOnABuildingIsNoGround() {
+        val (scan, frame) = offered()
+        val m = town.measure(null)
+        val tower = m.walls.maxBy { it.height }
+        val window = display().project(town.world(tower.left.mix(tower.right, .5), 20.0, m.eye)!!)!!
+        assertNull(scan.tap(frame, window.xPixels, window.yPixels, 9.1))
+        assertEquals(BlueprintPhase.CHOOSING, scan.advance(display(), 9.2, false).phase, "Another tap is possible")
+    }
+
+    @Test
+    fun theGapIsAQuarterOfTheWidthAndAtLeastFiveMeters() {
+        assertEquals(7.5, BuildingGap.needed(5.0))
+        assertEquals(15.0, BuildingGap.needed(20.0))
+        assertEquals(60.0, BuildingGap.needed(80.0))
+        for (clearance in listOf(7.5, 11.0, 15.0, 40.0)) {
+            assertEquals(clearance, BuildingGap.needed(BuildingGap.widest(clearance)), 1e-9)
+        }
+    }
+
+    @Test
+    fun theSizeInTheScanIsTheSizePlacedForEveryModelAndFloor() {
+        for (model in SceneModel.entries) for (floor in listOf(null, 4, 25)) {
+            val (scan, _) = offered()
+            scan.model = model
+            if (floor != null) scan.correctFloor(floor)
+            val frame = scan.run(10.6, 9.1)
+            if (!frame.offersSpot) continue
+            val p = assertNotNull(scan.takeOffer(10.7)).let { spot ->
+                val m = town.measure(floor)
+                val plan = PlanPoint(spot.center.xMeters - town.origin.xMeters, spot.center.zMeters - town.origin.zMeters)
+                val width = spot.parameters.diameterMeters * if (model == SceneModel.UNIT01) .76 else 1.0
+                assertTrue(town.clearance(plan, m) >= BuildingGap.needed(width) - 1e-6, "$model on floor $floor")
+                spot.parameters
+            }
+            if (model == SceneModel.SPHERE) assertTrue(frame.readout.startsWith("${p.diameterMeters.roundToInt()} m sphere"), frame.readout)
+        }
+    }
+
+    @Test
+    fun aChosenModelStandsAtItsStartingSizeWhereTheDistanceAndTheBuildingsAllow() {
         for (model in SceneModel.entries) {
             val (scan, frame) = offered()
             scan.model = model
             val spot = assertNotNull(scan.tap(frame, 600.0, 1900.0, 9.1))
             val p = spot.parameters
-            assertEquals(model.startScale * minOf(model.realSizeMeters, 1.2 * p.distanceMeters), p.diameterMeters, 1e-9)
+            val start = model.startScale * minOf(model.realSizeMeters, 1.2 * p.distanceMeters)
+            val m = town.measure(null)
+            val room = town.clearance(PlanPoint(spot.center.xMeters - town.origin.xMeters, spot.center.zMeters - town.origin.zMeters), m)
+            val share = if (model == SceneModel.UNIT01) .76 else 1.0
+            if (room >= BuildingGap.needed(start * share)) assertEquals(start, p.diameterMeters, 1e-9)
+            else assertEquals(room, BuildingGap.needed(p.diameterMeters * share), 1e-6)
             assertEquals(-scan.eyeHeightMeters, spot.center.yMeters - p.elevationOffsetMeters, 1e-6)
             assertTrue(spot.isOutsideShell())
         }
