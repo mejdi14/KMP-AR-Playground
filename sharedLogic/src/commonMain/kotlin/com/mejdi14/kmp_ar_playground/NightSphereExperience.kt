@@ -25,7 +25,8 @@ enum class NightSphereStyle(
     @SerialName("moon") MOON("Moon", 36, 13, "lroc_color_2k.jpg"),
     @SerialName("earth") EARTH("Earth", 48, 14, "bluemarble-2048.png"),
     @SerialName("aquarium") AQUARIUM("Aquarium", 24, 15),
-    @SerialName("basketball") BASKETBALL("Basketball", 16, 16);
+    @SerialName("basketball") BASKETBALL("Basketball", 16, 16),
+    @SerialName("plum-monster") PLUM_MONSTER("Plum Monster", 16, 17);
 
     val menuLabel = if (loopSeconds == 60) "$title · 1 min" else "$title · $loopSeconds s"
 }

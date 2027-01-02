@@ -280,6 +280,24 @@ class CharacterAnimation(seed: Int) {
             NightSphereStyle.EARTH -> spill(0.14f, 0.32f + 0.07f * wave, 0.63f)
             NightSphereStyle.AQUARIUM -> spill(0.045f, 0.34f + 0.08f * wave, 0.71f)
             NightSphereStyle.BASKETBALL -> spill(0.76f, 0.149f + 0.018f * wave, 0.025f)
+            NightSphereStyle.PLUM_MONSTER -> {
+                // Yawn, search the skyline, wink, then laugh. A negative arch opens the yawn.
+                val yawn = ease(t, 1.1, 1.9) - ease(t, 2.8, 3.5)
+                val left = ease(t, 3.9, 4.5) - ease(t, 6.1, 6.9)
+                val right = ease(t, 6.1, 6.9) - ease(t, 8.6, 9.3)
+                val curious = ease(t, 7.2, 7.7) - ease(t, 8.5, 9.1)
+                val grin = ease(t, 10.5, 11.0) - ease(t, 13.5, 14.2)
+                val laugh = ease(t, 11.6, 11.9) - ease(t, 12.9, 13.2)
+                yaw = (0.52 * right - 0.48 * left + 0.03 * wave).toFloat()
+                pitch = (0.20 + 0.12 * yawn + 0.05 * curious +
+                    laugh * (0.05 + 0.035 * sin(phase * 32)) + 0.012 * sin(phase * 4)).toFloat()
+                roll = (0.17 * curious - 0.09 * grin + 0.02 * wave).toFloat()
+                val lids = 1 - 0.88 * yawn - laugh
+                leftOpen = (lids - blink(t, 4.2) - blink(t, 6.5) - blink(t, 14.9)).toFloat()
+                rightOpen = (lids - blink(t, 4.23) - blink(t, 6.5) - blink(t, 10.1) - blink(t, 14.93)).toFloat()
+                arch = (grin - yawn).toFloat()
+                spill(0.36f + 0.05f * wave, 0.13f, 0.66f)
+            }
             NightSphereStyle.COSMIC_EYE, NightSphereStyle.GIANT_EYE -> {
                 // Look left, scan across the skyline, then glance up and settle.
                 yaw = (-0.48 * ease(t, 1.1, 1.62) + 0.93 * ease(t, 3.18, 3.92) -

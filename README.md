@@ -110,12 +110,13 @@ Lock the sphere, then tap the current animation name in the iPhone controls. On 
 | Earth | 48 s | Continents rotate under drifting clouds, with a glint of sunlight on the ocean. |
 | Aquarium | 24 s | Schools of reef fish swim past pulsing jellyfish and rising bubbles. |
 | Basketball | 16 s | A spinning ball catches light on the raised leather and recessed seams. |
+| Plum Monster | 16 s | A three-eyed creature yawns, looks around, winks and laughs. |
 
 Both platforms render the artwork locally with [the same shader](shaders/Displays.h). These are original interpretations inspired by [Sphere’s XO/Art program](https://www.thesphere.com/xo-art), [John Federico’s Exosphere eye](https://www.jsfdesign.net/work/sphere-eye), [NASA’s polar aurora overview](https://pwg.gsfc.nasa.gov/Education/waurora1.html) and [133 Days on the Sun](https://science.nasa.gov/svs/133-days-on-the-sun/). The app includes no Sphere show footage. Earth and Moon use bundled 2048 × 1024 [NASA surface maps](iosApp/iosApp/Models/Globe-Credits.txt). Each renderer loads a map the first time you choose that display.
 
 ## Motion and night rendering
 
-The display can animate between camera images. The camera and projected building still use one tracked pose per image. Pause freezes the display while tracking continues. Reduce Motion limits the character’s gaze, disables the spin and keeps the colored forms still. All 16 displays from Aurora through Basketball hold a still image after the opening fade.
+The display can animate between camera images. The camera and projected building still use one tracked pose per image. Pause freezes the display while tracking continues. Reduce Motion limits the character’s gaze, disables the spin and keeps the colored forms still. All 17 displays from Aurora through Plum Monster hold a still image after the opening fade.
 
 The [night scanning and motion study](docs/NIGHT_REALISM.md) explains the platform choices, links the measured comparisons and lists the remaining field checks.
 

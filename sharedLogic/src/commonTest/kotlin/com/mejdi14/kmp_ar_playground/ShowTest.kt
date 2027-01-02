@@ -24,7 +24,7 @@ class ShowTest {
     fun artworkLoopsWithoutBlackoutAndHonorsPlaybackControls() {
         val show = at(29.5)
         val styles = NightSphereStyle.entries.filter { it.effectId != 0 }
-        assertEquals((1..16).toList(), styles.map { it.effectId }.sorted())
+        assertEquals((1..17).toList(), styles.map { it.effectId }.sorted())
         assertEquals(2, styles.count { it.globeMap != null })
         for (style in styles) {
             show.style = style

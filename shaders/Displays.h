@@ -617,6 +617,77 @@ D3 aquarium(D3 n, float t, float aa) {
     return color;
 }
 
+// A plum creature with three eyes, teal ear fins and one crooked tooth. The middle
+// eye stays open through a wink. eyes.z grins above zero and yawns below it.
+D3 plumMonster(D3 n, D3 p, D3 eyes, float t, float aa) {
+    D3 ink = D3(0.082, 0.026, 0.148);
+    D3 teal = D3(0.07, 0.83, 0.79);
+    D3 cream = D3(1.1, 1.03, 0.88);
+    float key = saturate(dot(n, normalize(D3(-0.38, 0.69, 0.62))));
+    D3 coat = mix(D3(0.235, 0.061, 0.43), D3(0.73, 0.31, 0.98), key);
+    coat += D3(0.17, 0.15, 0.13) * pow(key, 12.0);
+    D2 q = D2(abs(p.x), p.y);
+
+    // Stripes widen over the crown. Spots cover the back.
+    float stripe = min(q.x, abs(q.x - 0.21)) - 0.046 * smoothstep(0.56, 0.84, p.y);
+    coat = mix(coat, teal * (0.5 + 0.5 * key), paint(stripe, aa) * smoothstep(0.56, 0.6, p.y));
+    float spots = 0.62 - sin(8.0 * p.x) * cos(8.0 * p.y);
+    coat = mix(coat, D3(0.19, 0.045, 0.37), 0.7 * paint(spots, 0.03 + 8.0 * aa)
+        * (1.0 - smoothstep(-0.25, 0.05, p.z)));
+
+    // Scalloped fins with raised ribs, fanned out from each temple.
+    D2 fin = q - D2(0.57, 0.27);
+    float fan = AZIMUTH(fin.y, fin.x + 1e-7) - 0.45;
+    float reach = length(fin);
+    float web = max(reach - 0.265 - 0.026 * cos(11.0 * fan), 0.16 * (abs(fan) - 0.86));
+    D3 face = mix(coat, ink, 0.6 * paint(web - 0.018, aa));
+    D3 membrane = teal * (0.34 + 2.3 * reach) * (0.74 + 0.26 * cos(11.0 * fan));
+    face = mix(face, membrane, paint(web, aa));
+
+    // Three glowing freckles on each cheek.
+    for (int i = 0; i < 3; ++i) {
+        float k = float(i);
+        D2 freckle = q - D2(0.44 + 0.065 * k, -0.075 + 0.04 * (k - 1.0) * (k - 1.0));
+        face = mix(face, D3(1.14, 0.43, 0.62), 0.85 * circleMask(freckle, 0.021, aa));
+    }
+
+    D2 look = D2(0.024 * sin(3.0 * t), 0.012 * sin(2.0 * t));
+    for (int i = 0; i < 3; ++i) {
+        float size = i == 1 ? 0.162 : 0.118;
+        float opening = i == 0 ? eyes.x : (i == 1 ? max(eyes.x, eyes.y) : eyes.y);
+        D2 e = p.xy - D2(0.335 * (float(i) - 1.0), i == 1 ? 0.27 : 0.125);
+        e.y += (1.0 - opening) * (3.4 * e.x * e.x - 0.02);
+        float squash = size / mix(0.014, size, opening);
+        float d = length(e * D2(1.0, squash)) - size;
+        D2 c = e - look;
+        D3 ball = cream * (0.8 + 0.2 * smoothstep(-size, 0.4 * size, e.y));
+        D3 iris = mix(D3(1.16, 0.62, 0.08), D3(0.9, 0.2, 0.14), smoothstep(0.2 * size, 0.64 * size, length(c)));
+        ball = mix(ball, iris, circleMask(c, 0.62 * size, aa));
+        ball = mix(ball, ink, circleMask(c, 0.35 * size, aa));
+        ball += circleMask(c - D2(-0.25, 0.29) * size, 0.14 * size, aa);
+        face = mix(face, ink, paint(d - 0.015, aa * squash));
+        face = mix(face, ball, paint(d, aa * squash) * smoothstep(0.1, 0.4, opening));
+    }
+
+    // A curved lip, a grin that drops below it and a round yawn share one opening.
+    float grin = saturate(eyes.z);
+    float yawn = saturate(-eyes.z);
+    D2 m = p.xy - D2(0.0, -0.15);
+    m.y -= 1.2 * m.x * m.x * (1.0 - yawn);
+    float drop = 0.19 / (0.015 + 0.17 * grin);
+    float lip = paint(length(D2(max(abs(m.x) - 0.18 + 0.07 * yawn, 0.0), m.y)) - 0.014, aa);
+    float jaw = paint(length(m * D2(1.0, drop)) - 0.19, aa * drop) * paint(m.y, aa);
+    float gape = circleMask((m + D2(0.0, 0.075 * yawn)) * D2(1.0, 0.8), 0.13 * yawn, aa) * smoothstep(0.0, 0.1, yawn);
+    float mouth = max(lip, max(jaw, gape));
+    D3 throat = mix(D3(0.2, 0.025, 0.13), D3(1.05, 0.33, 0.44),
+        circleMask((m + D2(0.0, 0.185)) * D2(0.75, 1.0), 0.085, 0.012 + aa));
+    face = mix(face, mix(ink, throat, max(grin, yawn)), mouth);
+    D2 tooth = m - D2(0.1 - 0.03 * yawn, 0.0);
+    float fang = max(0.9 * abs(tooth.x) + 0.45 * tooth.y - 0.04, -tooth.y - 0.006);
+    face = mix(face, cream, paint(fang, aa));
+    return mix(coat, face, smoothstep(0.1, 0.3, p.z));
+}
+
 D3 artwork(int effect, D3 n, D3 gaze, D3 eyes, float t, float aa, DISPLAY_MAP globe) {
     if (effect == 1) return aurora(n, t, aa);
     if (effect == 2) return solarFlare(n, t, aa);
@@ -633,7 +704,8 @@ D3 artwork(int effect, D3 n, D3 gaze, D3 eyes, float t, float aa, DISPLAY_MAP gl
     if (effect == 13) return lunarDisplay(n, t, aa, globe);
     if (effect == 14) return earthDisplay(n, t, aa, globe);
     if (effect == 15) return aquarium(n, t, aa);
-    return basketball(n, t, aa);
+    if (effect == 16) return basketball(n, t, aa);
+    return plumMonster(n, gaze, eyes, t, aa);
 }
 
 #undef DISPLAY_MAP
