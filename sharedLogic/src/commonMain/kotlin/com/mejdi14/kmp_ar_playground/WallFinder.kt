@@ -45,6 +45,10 @@ internal class WallFinder(private val map: SurveyMap, private val observer: Surv
         private const val JOINTS = 3
         /** Widest stretch without one, as a share of the wall. */
         private const val UNJOINED = .55
+        /** More rows than this on one wall are not floors. */
+        private const val MAX_STOREYS = 55
+        /** Columns that are enough to see the window rows of a facade. */
+        private const val FACADE = 60
     }
 
     private var plumbs = emptyList<PlumbEdge>()
@@ -464,7 +468,8 @@ internal class WallFinder(private val map: SurveyMap, private val observer: Surv
         if (rows < 30) return 0.0
         val signal = DoubleArray(rows)
         val columns = (map.column(b.azimuth) - map.column(a.azimuth)).toInt()
-        for (k in 1 until columns) {
+        val stride = max(1, columns / FACADE)
+        for (k in 1 until columns step stride) {
             val f = k.toDouble() / columns
             val c = (map.column(a.azimuth) + k).roundToInt()
             val top = a.top + (b.top - a.top) * f
@@ -474,11 +479,15 @@ internal class WallFinder(private val map: SurveyMap, private val observer: Surv
                 if (y !in 0 until ROWS) continue
                 val step = map.down[y * COLUMNS + c]
                 // Signed, so the top and bottom of one window do not pass for two storeys.
-                if (abs(step.toInt()) >= AGREE) signal[r] += sign(step.toDouble()) / columns
+                if (abs(step.toInt()) >= AGREE) signal[r] += sign(step.toDouble()) * stride / columns
             }
         }
-        val mean = signal.average()
-        for (r in signal.indices) signal[r] -= mean
+        // Real rows are rarely a whole number of cells apart. Without some blur every other one would seem to fit worse.
+        val soft = DoubleArray(rows) {
+            (signal[max(0, it - 1)] + 2 * signal[it] + signal[min(rows - 1, it + 1)]) / 4
+        }
+        val mean = soft.average()
+        for (r in soft.indices) soft[r] -= mean
         // Six storeys or more. Fewer repeats turn up by chance in hedges and shutters.
         val limit = min(48, rows / 6)
         val longest = rows / 2
@@ -488,43 +497,58 @@ internal class WallFinder(private val map: SurveyMap, private val observer: Surv
             var first = 0.0
             var second = 0.0
             for (r in 0 until rows - lag) {
-                sum += signal[r] * signal[r + lag]
-                first += signal[r] * signal[r]
-                second += signal[r + lag] * signal[r + lag]
+                sum += soft[r] * soft[r + lag]
+                first += soft[r] * soft[r]
+                second += soft[r + lag] * soft[r + lag]
             }
             match[lag] = sum / max(1e-9, sqrt(first * second))
         }
-        val best = (4..limit).maxOfOrNull { match[it] } ?: return 0.0
-        if (best < .5) return 0.0
-        val lag = (4..limit).firstOrNull { match[it] > .8 * best && match[it] >= match[it - 1] && match[it] >= match[it + 1] }
-            ?: return 0.0
+        // Between two rows the picture has to differ. A wall with few edges matches itself at every short distance,
+        // only ever less, and the ripples on that slope are no rows.
+        fun rises(lag: Int) = match[lag] >= match[lag - 1] && match[lag] >= match[lag + 1]
+        val clear = (4..limit).filter { lag ->
+            rises(lag) && match[lag] >= .25 && match[lag] - (max(3, lag / 2 - 1) until lag).minOf { match[it] } >= .3
+        }
+        val best = clear.maxOfOrNull { match[it] } ?: return 0.0
+        val lag = clear.first { match[it] > .8 * best }
+        // Rows half as far apart that fit worse, but too well to be ignored.
+        val half = (max(4, lag / 2 - 1)..lag / 2 + 1).filter { it < lag && rises(it) }.maxOfOrNull { match[it] } ?: 0.0
+        if (half > .5 * match[lag]) return 0.0
         // Refine on the longest multiple that still repeats.
         var period = peak(match, lag)
         for (n in 2..longest / lag) {
             val near = (period * n).roundToInt()
-            if (near !in 4..longest) break
-            val local = (near - 1..min(longest, near + 1)).maxByOrNull { match[it] } ?: break
-            if (match[local] < .6 * match[lag]) break
+            if (near !in 4 until longest) break
+            val local = (near - 1..near + 1).maxByOrNull { match[it] } ?: break
+            if (match[local] < .5 * match[lag]) break
             period = peak(match, local) / n
         }
-        // Windows and the slabs between them can repeat twice a storey. Then every second repeat fits better.
-        val alternation = alternation(match, period, longest)
-        if (alternation > .1) period *= 2 else if (alternation > .03) return 0.0
-        return if (period > limit) 0.0 else period * (a.top - a.foot) / rows
+        // Windows, the slabs between them and their rails can repeat two or three times a storey.
+        // Then every second or third repeat fits better. If that is not clear either way, there is no telling.
+        for (count in 2..3) {
+            val gain = gain(match, period, count, longest)
+            if (gain > .2) { period *= count; break }
+            if (gain > .15) return 0.0
+        }
+        return if (period > limit || rows / period > MAX_STOREYS) 0.0 else period * (a.top - a.foot) / rows
     }
 
-    /** How much better the even multiples of a period match than the odd ones around them. */
-    private fun alternation(match: DoubleArray, period: Double, longest: Int): Double {
-        fun at(n: Int) = (n * period).let { max(match[floor(it).toInt()], match[ceil(it).toInt()]) }
+    /** How much better every [count]-th multiple of a period matches than the ones next to it. */
+    private fun gain(match: DoubleArray, period: Double, count: Int, longest: Int): Double {
+        fun at(n: Int): Double {
+            val x = n * period
+            val i = x.toInt()
+            return match[i] + (match[i + 1] - match[i]) * (x - i)
+        }
         var sum = 0.0
-        var count = 0
-        var n = 2
+        var found = 0
+        var n = count
         while ((n + 1) * period <= longest) {
             sum += at(n) - (at(n - 1) + at(n + 1)) / 2
-            count++
-            n += 2
+            found++
+            n += count
         }
-        return if (count == 0) 0.0 else sum / count
+        return if (found == 0) 0.0 else sum / found
     }
 
     private fun peak(v: DoubleArray, i: Int): Double {
